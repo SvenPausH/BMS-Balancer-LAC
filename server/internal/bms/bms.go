@@ -50,6 +50,7 @@ type Setting struct {
 	Raw    string  `json:"raw"`
 	Error  string  `json:"error,omitempty"`
 	Values []Value `json:"values,omitempty"`
+	Note   string  `json:"note,omitempty"` // was ueber den Aufbau bekannt ist
 }
 
 // Value ist ein entschluesselter Einzelwert einer Einstellung.

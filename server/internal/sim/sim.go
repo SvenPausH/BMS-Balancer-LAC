@@ -20,13 +20,14 @@ import (
 type Gateway struct {
 	RS485Port, BLEPort int
 	Packs              int
+	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
 	listeners          []net.Listener
 }
 
 // Start oeffnet die beiden Ports auf 127.0.0.1.
-func Start(packs int) (*Gateway, error) {
-	g := &Gateway{Packs: packs}
+func Start(packs, first int) (*Gateway, error) {
+	g := &Gateway{Packs: packs, First: first}
 	for i, serve := range []func(net.Conn){g.serveRS485, g.serveBLE} {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -100,7 +101,7 @@ func (g *Gateway) serveRS485(c net.Conn) {
 		if n >= 2 {
 			cid3 = rest[1]
 		}
-		if int(addr) < 1 || int(addr) > g.Packs {
+		if int(addr) < g.First || int(addr) >= g.First+g.Packs {
 			continue
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -164,8 +165,14 @@ func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 		info = be.AppendUint16(info, 1500)
 	case cid2 == 0xC0 && cid3 == 1:
 		info = append(info, unhex("0DAC0E4203E80D4803E80ED803E80D480032FF3860")...)
+	case cid2 == 0xC0 && cid3 == 2:
+		info = append(info, unhex("0A2809C403E80A8C03E8092E03E80A8C0032006460")...)
+	case cid2 == 0xC2 && cid3 == 4:
+		info = append(info, unhex("0D48001E")...)
+	case cid2 == 0xC2 && cid3 == 6:
+		info = append(info, "SIMULATION V0.1"...)
 	case cid2 == 0xC2 && cid3 == 0x40:
-		info = append(info, unhex("01000101000101000202"+"3E01A00000015EF9ED0000000000000000000000")...)
+		info = append(info, unhex("01000101000101000202"+"2801C000000578FA560000000000000000000000")...)
 	case cid2 == 0xA0 || cid2 == 0xA1 || cid2 == 0xA3 || cid2 == 0xC0 || cid2 == 0xC2 || cid2 == 0xC8 || cid2 == 0xD0 || cid2 == 0xE0:
 		return nil, 0x04
 	default:

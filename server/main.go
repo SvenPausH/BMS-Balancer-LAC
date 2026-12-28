@@ -18,7 +18,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -33,7 +33,7 @@ func main() {
 func run(listen, data string, demo int) error {
 	rs485Port, blePort := gateway.PortRS485, gateway.PortBLE
 	if demo > 0 {
-		g, err := sim.Start(min(demo, 16))
+		g, err := sim.Start(min(demo, 16), 1)
 		if err != nil {
 			return err
 		}

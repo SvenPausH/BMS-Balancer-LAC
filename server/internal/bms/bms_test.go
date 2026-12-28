@@ -123,15 +123,24 @@ func TestRNSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := rnDecodeSetting(0xC0, 1, data)
-	if len(v) != 7 || v[1].Value != "3,650 V" || v[4].Value != "3,800 V" {
+	if len(v) != 8 || v[7].Value != "-2 A" || v[1].Value != "3,650 V" || v[4].Value != "3,800 V" {
 		t.Errorf("%v", v)
+	}
+	if rnDecodeSetting(0xC0, 2, data[:20]) != nil {
+		t.Error("Unterspannung mit unbekannter Länge entschlüsselt")
+	}
+	if v := rnDecodeSetting(0xC2, 6, []byte("\x01\x00JLD-BMS V0.00.05\x00\x00")); len(v) != 1 || v[0].Value != "JLD-BMS V0.00.05" {
+		t.Errorf("Text falsch: %v", v)
+	}
+	if v := rnDecodeSetting(0xC2, 4, []byte{1, 1, 0x0D, 0x48, 0, 30}); v != nil {
+		t.Errorf("Zahlen als Text gelesen: %v", v)
 	}
 	data, err = rnPayload(rnExtract(rnInverterEx), 0xC2, 0x40)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v = rnDecodeSetting(0xC2, 0x40, data)
-	want := []Value{{"Max. Ladespannung", "57,4 V"}, {"Min. Entladespannung", "41,6 V"},
+	want := []Value{{"Ladeschlussspannung", "57,4 V"}, {"Entladeschlussspannung", "41,6 V"},
 		{"Max. Ladestrom", "35,0 A"}, {"Max. Entladestrom", "-155,5 A"}}
 	if !reflect.DeepEqual(v, want) {
 		t.Errorf("%v", v)

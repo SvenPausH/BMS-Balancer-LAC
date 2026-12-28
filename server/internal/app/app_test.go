@@ -40,7 +40,7 @@ func call(t *testing.T, h http.Handler, method, path, body string, out any) int 
 
 // Kompletter Weg: einrichten, suchen, lesen, pausieren, fortsetzen.
 func TestWholeFlow(t *testing.T) {
-	g, err := sim.Start(4)
+	g, err := sim.Start(4, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +112,26 @@ func TestWholeFlow(t *testing.T) {
 	}
 	if b, err := New(path, 1, 1); err != nil || len(b.cfg.Addresses) != 5 {
 		t.Error("Konfiguration nicht gespeichert", err)
+	}
+}
+
+// Ein einzelner RN150 meldet sich laut Gobel-Software unter Adresse 0.
+func TestFindsSinglePackAtAddressZero(t *testing.T) {
+	g, err := sim.Start(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	a, err := New(filepath.Join(t.TempDir(), "config.json"), g.RS485Port, g.BLEPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetConfig(Config{Gateway: "127.0.0.1", RS485TimeoMS: 100}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := a.FindBMS(context.Background())
+	if err != nil || len(f.Addresses) != 1 || f.Addresses[0] != 0 || len(f.Packs) != 1 || f.Packs[0] != 0 {
+		t.Fatal(f, err)
 	}
 }
 

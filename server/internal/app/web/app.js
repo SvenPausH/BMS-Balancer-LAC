@@ -101,10 +101,14 @@ function balancerPart(b) {
       row('Ausgleichsstrom', num(c.current, 2) + ' A'),
       row('Temperatur', c.temps.map((t) => num(t, 1)).join(' / ') + ' °C'),
       s && row('Ausgleich', s.enabled ? 'eingeschaltet' : 'ausgeschaltet'),
-      s && row('Start ab / Schlaf unter', `${num(s.start_v, 2)} V / ${num(s.sleep_v, 2)} V`),
-      s && row('Auslösung ab', num(s.trigger_v * 1000, 0) + ' mV Unterschied'),
-      s && row('Max. Strom', num(s.max_current_a, 1) + ' A'),
-      s && row('Zellen, Typ, Kapazität', `${s.cell_count}, ${s.battery_type}, ${num(s.capacity_ah, 0)} Ah`),
+      s && row('Zellen (Qty)', String(s.cell_count)),
+      s && row('Startdifferenz (Startup DifVol)', num(s.trigger_v, 3) + ' V'),
+      s && row('Max. Strom (Max EquCur)', num(s.max_current_a, 3) + ' A'),
+      s && row('Stopp unter (StopVol)', num(s.sleep_v, 3) + ' V'),
+      s && row('Start ab (RunVol)', num(s.start_v, 3) + ' V'),
+      s && row('Kapazität (Soc)', num(s.capacity_ah, 0) + ' Ah'),
+      s && row('Akkutyp (BatType)', s.battery_type),
+      s && row('Summer (Buzzer)', s.buzzer),
       b.info && row('Gerät', `${b.info.model}, ${b.info.hardware}, ${b.info.software}`),
       row('Gelesen', age(b.updated))));
   } else if (!b.error) {
@@ -138,7 +142,8 @@ function packCard(p) {
       el('div', {className: 'big'},
         el('div', {}, el('strong', {}, num(p.soc, 0) + ' %'), ' ', el('span', {}, 'Ladestand')),
         el('div', {}, el('strong', {}, num(p.voltage, 2) + ' V')),
-        el('div', {}, el('strong', {}, num(p.current, 2) + ' A')),
+        el('div', {}, el('strong', {}, num(p.current, 2) + ' A'), ' ',
+          el('span', {}, p.current < 0 ? 'Entladen' : p.current > 0 ? 'Laden' : '')),
         el('div', {}, el('strong', {}, num(spread, 0) + ' mV'), ' ', el('span', {}, 'Zellunterschied'))),
       p.protections && el('p', {className: 'alert'}, 'Schutz aktiv: ' + p.protections.join(', ')),
       p.warnings && el('p', {className: 'alert'}, 'Warnung: ' + p.warnings.join(', ')),
@@ -198,7 +203,8 @@ function viewSettings() {
       el('thead', {}, el('tr', {}, ['Code', 'Name', 'Werte', 'Rohdaten'].map((h) => el('th', {}, h)))),
       el('tbody', {}, settings.list.map((s) => el('tr', {},
         el('td', {}, s.code), el('td', {}, s.name),
-        el('td', {className: s.error ? 'muted' : ''}, s.error || (s.values || []).map((v) => el('div', {}, `${v.name}: ${v.value}`))),
+        el('td', {className: s.error ? 'muted' : ''}, s.error || [(s.values || []).map((v) => el('div', {}, `${v.name}: ${v.value}`)),
+            s.note && el('div', {className: 'muted'}, s.note)]),
         el('td', {className: 'raw'}, s.raw)))))));
   }
   return [card];
