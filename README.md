@@ -26,12 +26,24 @@ Simulation.
 
 ## Erst einmal ohne Hardware ansehen
 
+Das fertige Programm für Linux herunterladen. Welches passt, zeigt `uname -m`:
+
+| `uname -m` | Datei |
+|---|---|
+| `x86_64` (normaler PC) | `bms-balancer-linux-amd64` |
+| `aarch64` (Raspberry Pi, 64 Bit) | `bms-balancer-linux-arm64` |
+| `armv7l` (Raspberry Pi, 32 Bit) | `bms-balancer-linux-armv7` |
+
+Im Ordner mit der Datei:
+
 ```
-cd server
-go run . -demo 4
+chmod +x bms-balancer-linux-amd64
+./bms-balancer-linux-amd64 -demo 4
 ```
 
 Danach http://localhost:8080 öffnen. Die Demo simuliert vier Akkus mit Balancern.
+Strg+C beendet das Programm. Wer Go installiert hat, kann stattdessen im Ordner
+`server` auch `go run . -demo 4` aufrufen.
 
 ## 1. ESP32 vorbereiten
 
@@ -57,6 +69,23 @@ Danach http://localhost:8080 öffnen. Die Demo simuliert vier Akkus mit Balancer
   Bei neuer Verdrahtung gleich GPIO26 (RX) und GPIO27 (TX) nehmen.
 - Es darf nur ein Gerät am RS485 fragen. Das BSC also vorher abklemmen.
 
+### Linux auf den USB-Seriell-Adapter vorbereiten
+
+Nur einmal nötig, Beispiel für Debian, Ubuntu und Mint:
+
+```
+sudo apt install python3-venv git
+sudo usermod -aG dialout $USER
+```
+
+Danach ab- und wieder anmelden, sonst fehlt das Recht auf den Anschluss. Unter Arch
+heißt die Gruppe `uucp`. Mit eingestecktem Adapter zeigt `ls /dev/ttyUSB* /dev/ttyACM*`
+den Anschluss, meist `/dev/ttyUSB0`. Erscheint er nicht oder verschwindet sofort
+wieder, hilft `sudo dmesg | tail`. Steht dort `brltty`, belegt der Dienst für
+Braillezeilen den Adapter. Wer keine Braillezeile nutzt, kann das Paket `brltty`
+entfernen. Meldet PlatformIO fehlende udev-Regeln, steht die Lösung in der
+[PlatformIO-Anleitung](https://docs.platformio.org/en/latest/core/installation/udev-rules.html).
+
 ### Firmware übertragen
 
 1. In VS Code die Erweiterung **PlatformIO IDE** installieren.
@@ -64,7 +93,9 @@ Danach http://localhost:8080 öffnen. Die Demo simuliert vier Akkus mit Balancer
 3. Einen USB-Seriell-Adapter (3,3-V-Pegel) an den Programmieranschluss des Moduls
    stecken: TX an RX, RX an TX, GND an GND. GPIO0 beim Einschalten auf GND halten
    (Taster IO0), damit der Chip in den Programmiermodus geht.
-4. In PlatformIO **Upload** wählen, danach neu starten.
+4. In PlatformIO **Upload** wählen, danach neu starten. Der Anschluss wird von selbst
+   gefunden. Sind mehrere da, in `platformio.ini` zum Beispiel
+   `upload_port = /dev/ttyUSB0` ergänzen.
 
 Das überschreibt die BSC-Firmware samt Einstellungen. Wer zurück will, sollte die
 BSC-Einstellungen vorher exportieren oder einen zweiten ESP32 nehmen.
@@ -84,10 +115,11 @@ WLAN. Taster IO0 sechs Sekunden halten löscht alle Einstellungen.
 
 ## 2. Go-Programm starten
 
-**Als einzelnes Programm:** `go build` im Ordner `server`, dann starten. Die
-Einstellungen liegen im Unterordner `data`.
+**Als einzelnes Programm:** dieselbe Datei wie oben ohne `-demo` starten, zum Beispiel
+`./bms-balancer-linux-amd64`. Die Einstellungen liegen im Unterordner `data` des
+Ordners, aus dem du startest.
 
-**Mit Docker:** im Hauptordner `docker compose up -d --build`.
+**Mit Docker** (läuft nach einem Neustart des Rechners von selbst wieder): im Hauptordner `docker compose up -d --build`.
 
 Die Oberfläche läuft auf Port 8080. Sie hat noch kein Passwort und gehört deshalb
 nur ins Heimnetz, nicht ins Internet.
@@ -108,8 +140,14 @@ entschlüsseln.
 
 ## Gobel-Software über das Gateway
 
-Mit „Abfrage pausieren“ wird der RS485-Port (TCP 2485, transparent) frei. Ein
-Programm für virtuelle COM-Ports kann sich dort verbinden, unter Linux zum Beispiel:
+Die Gobel-Software läuft nur unter Windows. Bis das Go-Programm das Einstellen selbst
+kann, lässt sie sich voraussichtlich auch über das Gateway nutzen: „Abfrage
+pausieren“ gibt den RS485-Port frei (TCP 2485, transparent). Auf dem Windows-Rechner
+braucht es dafür ein Programm, das einen virtuellen COM-Port mit diesem TCP-Port
+verbindet. Das ist noch nicht getestet. Der Weg über den bisherigen
+USB-RS485-Adapter funktioniert weiter, solange das Gateway pausiert ist.
+
+Eigene Linux-Werkzeuge kommen so an den Bus:
 
 ```
 socat pty,link=/tmp/bms,raw tcp:IP-DES-ESP32:2485
