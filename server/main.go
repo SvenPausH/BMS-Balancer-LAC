@@ -1,0 +1,79 @@
+// BMS-Balancer-LAC: liest RN150-BMS und Neey-Balancer ueber das ESP32-Gateway.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"bmsbalancer/internal/app"
+	"bmsbalancer/internal/gateway"
+	"bmsbalancer/internal/sim"
+)
+
+var version = "0.1.0"
+
+func main() {
+	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
+	data := flag.String("data", "data", "Ordner für die Einstellungen")
+	demo := flag.Int("demo", 0, "ohne Hardware ausprobieren: Anzahl simulierter Akkus (1 bis 16)")
+	flag.Parse()
+	if err := run(*listen, *data, *demo); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(listen, data string, demo int) error {
+	rs485Port, blePort := gateway.PortRS485, gateway.PortBLE
+	if demo > 0 {
+		g, err := sim.Start(min(demo, 16))
+		if err != nil {
+			return err
+		}
+		defer g.Close()
+		rs485Port, blePort = g.RS485Port, g.BLEPort
+		// Die Demo darf echte Einstellungen nicht anfassen.
+		if data, err = os.MkdirTemp("", "bms-demo"); err != nil {
+			return err
+		}
+		defer os.RemoveAll(data)
+	}
+	a, err := app.New(filepath.Join(data, "config.json"), rs485Port, blePort)
+	if err != nil {
+		return err
+	}
+	a.Version, a.Demo = version, demo > 0
+	if demo > 0 {
+		cfg := app.Config{Gateway: "127.0.0.1", Driver: "rn"}
+		for i := 1; i <= min(demo, 16); i++ {
+			cfg.Addresses = append(cfg.Addresses, i)
+			cfg.Balancers = append(cfg.Balancers, app.BalancerRef{MAC: sim.MAC(i), Pack: &i})
+		}
+		if err := a.SetConfig(cfg); err != nil {
+			return err
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv := &http.Server{Addr: listen, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Shutdown(c)
+	}()
+	go a.Run(ctx)
+	log.Printf("BMS-Balancer-LAC %s, Oberfläche auf %s", version, listen)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

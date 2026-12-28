@@ -1,0 +1,304 @@
+// Package sim bildet ein Gateway mit Akkus und Balancern nach, damit sich das
+// Programm ohne Hardware ausprobieren und testen laesst.
+package sim
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"math/rand"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Gateway ist ein simulierter ESP32.
+type Gateway struct {
+	RS485Port, BLEPort int
+	Packs              int
+	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
+	listeners          []net.Listener
+}
+
+// Start oeffnet die beiden Ports auf 127.0.0.1.
+func Start(packs int) (*Gateway, error) {
+	g := &Gateway{Packs: packs}
+	for i, serve := range []func(net.Conn){g.serveRS485, g.serveBLE} {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			g.Close()
+			return nil, err
+		}
+		g.listeners = append(g.listeners, l)
+		port := l.Addr().(*net.TCPAddr).Port
+		if i == 0 {
+			g.RS485Port = port
+		} else {
+			g.BLEPort = port
+		}
+		go accept(l, serve)
+	}
+	return g, nil
+}
+
+// Close beendet die Simulation.
+func (g *Gateway) Close() {
+	for _, l := range g.listeners {
+		l.Close()
+	}
+}
+
+// accept laesst wie die Firmware nur einen Client gleichzeitig zu.
+func accept(l net.Listener, serve func(net.Conn)) {
+	var busy sync.Mutex
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		if !busy.TryLock() {
+			c.Close()
+			continue
+		}
+		go func() {
+			defer busy.Unlock()
+			defer c.Close()
+			serve(c)
+		}()
+	}
+}
+
+func cellVoltage(pack, cell int) float64 {
+	t := float64(time.Now().UnixMilli()) / 60000
+	return 3.318 + 0.004*math.Sin(t+float64(pack)) + 0.0011*float64((cell*7+pack*3)%9) + rand.Float64()*0.0005
+}
+
+func (g *Gateway) serveRS485(c net.Conn) {
+	r := bufio.NewReader(c)
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return
+		}
+		if b != 0x37 {
+			continue
+		}
+		head := make([]byte, 7) // 45 VER ADR CID1 CID2 LEN LEN
+		if _, err := readFull(r, head); err != nil {
+			return
+		}
+		n := int(binary.BigEndian.Uint16(head[5:]) & 0xFFF)
+		rest := make([]byte, n+3)
+		if _, err := readFull(r, rest); err != nil {
+			return
+		}
+		addr, cid2, cid3 := head[2], head[4], byte(0)
+		if n >= 2 {
+			cid3 = rest[1]
+		}
+		if int(addr) < 1 || int(addr) > g.Packs {
+			continue
+		}
+		time.Sleep(30 * time.Millisecond)
+		info, rtn := g.answer(int(addr), cid2, cid3)
+		resp := rnResponse(addr, rtn, info)
+		c.Write(resp[:len(resp)/2])
+		time.Sleep(5 * time.Millisecond)
+		c.Write(resp[len(resp)/2:])
+	}
+}
+
+func readFull(r *bufio.Reader, b []byte) (int, error) {
+	for i := range b {
+		v, err := r.ReadByte()
+		if err != nil {
+			return i, err
+		}
+		b[i] = v
+	}
+	return len(b), nil
+}
+
+func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
+	be := binary.BigEndian
+	info = []byte{cid2, cid3, 0xC5, 0x5C, 1, byte(addr)}
+	switch {
+	case cid2 == 0xB0:
+		current := int16(-1250 - rand.Intn(80))
+		info = be.AppendUint16(info, uint16(current))
+		var sum float64
+		cells := []byte{16}
+		for i := 0; i < 16; i++ {
+			v := cellVoltage(addr, i)
+			sum += v
+			cells = be.AppendUint16(cells, uint16(v*1000))
+		}
+		info = be.AppendUint32(info, uint32(sum*1000))
+		info = be.AppendUint16(info, uint16(17800-900*addr))
+		info = append(info, 5)
+		info = be.AppendUint16(info, 28100)
+		info = be.AppendUint16(info, 28000)
+		info = be.AppendUint16(info, uint16(120+addr))
+		info = append(info, byte((17800-900*addr)*100/28100), 100, 1, 0)
+		info = append(info, cells...)
+		info = append(info, 4)
+		for i := 0; i < 4; i++ {
+			info = be.AppendUint16(info, uint16(2731+212+i+addr))
+		}
+		info = append(info, 1)
+		info = be.AppendUint16(info, 2731+241)
+		info = append(info, 1)
+		info = be.AppendUint16(info, 2731+225)
+	case cid2 == 0xB1:
+		info = append(info, 16)
+		info = append(info, make([]byte, 16)...)
+		info = append(info, 4, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0)
+		info = append(info, 0, 0, 0, 0, 0xF6, 0xFB, 0xFF, 0xFF, 0x55, 0, 0, 0)
+		info = append(info, make([]byte, 16)...)
+		info = append(info, 1, 0)
+		info = be.AppendUint16(info, 1400)
+		info = be.AppendUint16(info, 1500)
+	case cid2 == 0xC0 && cid3 == 1:
+		info = append(info, unhex("0DAC0E4203E80D4803E80ED803E80D480032FF3860")...)
+	case cid2 == 0xC2 && cid3 == 0x40:
+		info = append(info, unhex("01000101000101000202"+"3E01A00000015EF9ED0000000000000000000000")...)
+	case cid2 == 0xA0 || cid2 == 0xA1 || cid2 == 0xA3 || cid2 == 0xC0 || cid2 == 0xC2 || cid2 == 0xC8 || cid2 == 0xD0 || cid2 == 0xE0:
+		return nil, 0x04
+	default:
+		g.Writes.Add(1)
+		return nil, 0x04
+	}
+	return append(info, 0, 0, 0, 0), 0
+}
+
+func rnResponse(addr, rtn byte, info []byte) []byte {
+	n := len(info)
+	l := uint16((16-(n>>8+n>>4&15+n&15)&15)&15)<<12 | uint16(n)
+	f := []byte{0x37, 0x45, 0x11, addr, 0x46, rtn, byte(l >> 8), byte(l)}
+	f = append(f, info...)
+	var sum uint16
+	for _, v := range f[2:] {
+		sum += uint16(v)
+	}
+	f = binary.BigEndian.AppendUint16(f, -sum)
+	return append(f, 0x0D)
+}
+
+func unhex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// MAC liefert die Adresse des simulierten Balancers i (ab 1).
+func MAC(i int) string { return fmt.Sprintf("3c:a5:51:00:00:%02x", i) }
+
+func (g *Gateway) serveBLE(c net.Conn) {
+	start := time.Now()
+	r := bufio.NewReader(c)
+	connected := 0
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		cmd, arg, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch cmd {
+		case "INFO":
+			fmt.Fprintf(c, "INFO fw=Simulation uptime=%d heap=181000 minheap=172000 rssi=-58 reset=1\n", int(time.Since(start).Seconds()))
+		case "SCAN":
+			time.Sleep(300 * time.Millisecond)
+			for i := 1; i <= g.Packs; i++ {
+				fmt.Fprintf(c, "DEV %s 0 %d GW-24S4EB\n", MAC(i), -60-3*i)
+			}
+			fmt.Fprint(c, "DEV 11:22:33:44:55:66 1 -80 <b>Fernseher</b>\nSCANEND\n")
+		case "CONN":
+			connected = 0
+			for i := 1; i <= g.Packs; i++ {
+				if strings.HasPrefix(arg, MAC(i)) {
+					connected = i
+				}
+			}
+			if connected == 0 {
+				fmt.Fprint(c, "ERR nicht erreichbar\n")
+			} else {
+				fmt.Fprint(c, "CONNECTED\n")
+			}
+		case "DISC":
+			connected = 0
+			fmt.Fprint(c, "DISCONNECTED\n")
+		case "TX":
+			req, err := hex.DecodeString(arg)
+			if err != nil || len(req) != 20 || connected == 0 {
+				fmt.Fprint(c, "ERR nicht verbunden\n")
+				continue
+			}
+			if req[3] != 1 {
+				g.Writes.Add(1)
+				continue
+			}
+			f := neeyFrame(connected, req[4])
+			for len(f) > 0 {
+				n := min(20, len(f))
+				fmt.Fprintf(c, "RX %x\n", f[:n])
+				f = f[n:]
+			}
+		}
+	}
+}
+
+func neeyFrame(pack int, cmd byte) []byte {
+	le := binary.LittleEndian
+	n := 100
+	if cmd == 2 {
+		n = 300
+	}
+	f := make([]byte, n)
+	copy(f, []byte{0x55, 0xAA, 0x11, 0x01, cmd, 0})
+	le.PutUint16(f[6:], uint16(n))
+	put := func(at int, v float64) { le.PutUint32(f[at:], math.Float32bits(float32(v))) }
+	switch cmd {
+	case 1:
+		copy(f[8:], "GW-24S4EB")
+		copy(f[24:], "HW-2.8.0ZH-1.2.3V1.0.0")
+		copy(f[48:], "20220531")
+		le.PutUint32(f[56:], 5)
+		le.PutUint32(f[60:], 692481)
+	case 2:
+		var sum float64
+		for i := 0; i < 16; i++ {
+			v := cellVoltage(pack, i)
+			sum += v
+			put(9+4*i, v)
+			put(105+4*i, 0.15+0.002*float64(i%5))
+		}
+		put(201, sum)
+		f[216] = 6
+		if pack%2 == 1 {
+			f[216] = 5
+			put(217, 2.1)
+		}
+		put(221, 27.4)
+		put(225, 27.9)
+	case 4:
+		f[8] = 16
+		put(9, 0.005)
+		put(13, 4)
+		put(17, 3.3)
+		f[21], f[22], f[23] = 1, 1, 2
+		le.PutUint32(f[24:], 280)
+		put(28, 3.4)
+	}
+	var sum byte
+	for _, v := range f[:n-2] {
+		sum += v
+	}
+	f[n-2], f[n-1] = sum, 0xFF
+	return f
+}

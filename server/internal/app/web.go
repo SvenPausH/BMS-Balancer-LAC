@@ -1,0 +1,87 @@
+package app
+
+import (
+	"embed"
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+//go:embed web
+var webFiles embed.FS
+
+// Handler liefert Oberflaeche und Schnittstelle.
+func (a *App) Handler() http.Handler {
+	files, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		panic(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /", http.FileServerFS(files))
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, a.Snapshot(), nil)
+	})
+	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
+		var cfg Config
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&cfg); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		reply(w, "ok", a.SetConfig(cfg))
+	})
+	mux.HandleFunc("POST /api/pause", func(w http.ResponseWriter, r *http.Request) {
+		a.SetPaused(true)
+		reply(w, "ok", nil)
+	})
+	mux.HandleFunc("POST /api/resume", func(w http.ResponseWriter, r *http.Request) {
+		a.SetPaused(false)
+		reply(w, "ok", nil)
+	})
+	mux.HandleFunc("POST /api/find-bms", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.FindBMS(r.Context())
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /api/find-neey", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.FindNeey(r.Context())
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /api/settings/{address}", func(w http.ResponseWriter, r *http.Request) {
+		address, err := strconv.Atoi(r.PathValue("address"))
+		if err != nil || address < 0 || address > 255 {
+			http.Error(w, "Adresse ungültig", http.StatusBadRequest)
+			return
+		}
+		v, err := a.ReadSettings(r.Context(), address)
+		reply(w, v, err)
+	})
+	return guard(mux)
+}
+
+// guard verhindert, dass fremde Webseiten im Browser Aktionen ausloesen:
+// Aendernde Aufrufe brauchen einen Kopf, den nur die eigene Seite setzen kann.
+func guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-BMS") != "1" {
+			http.Error(w, "Kopfzeile X-BMS fehlt", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		v = map[string]string{"error": err.Error()}
+	}
+	json.NewEncoder(w).Encode(v)
+}

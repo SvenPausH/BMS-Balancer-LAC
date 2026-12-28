@@ -1,0 +1,164 @@
+package bms
+
+import (
+	"bytes"
+	"encoding/hex"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func unhex(s string) []byte {
+	b, err := hex.DecodeString(strings.ReplaceAll(s, " ", ""))
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// Beispiele aus github.com/fancyui/Gobel-Power-RN-BMS-RS485-ModBus.
+var (
+	rnAnalogExample  = unhex("37 45 11 01 46 00 F0 4D B0 00 C5 5C 01 01 FA 61 00 00 C8 91 35 5B 05 71 48 6D 60 00 03 2F 64 01 00 10 0C 8D 0C 8D 0C 8B 0C 8C 0C 8B 0C 8B 0C 8E 0C 8E 0C 8F 0C 88 0C 89 0C 8D 0C 8E 0C 8D 0C 8D 0C 85 04 0B B0 0B AD 0B AE 0B AD 01 0B B9 01 0B C1 48 D4 F2 A5 E6 78 0D")
+	rnWarningExample = unhex("37 45 11 01 46 00 30 49 B1 00 C5 5C 01 01 10 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 00 01 00 01 00 00 00 00 00 00 00 00 F6 FB FF FF 55 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 01 5E 06 13 D0 BD 54 01 F6 A6 0D")
+	rnOVPExample     = unhex("37 45 11 01 46 00 00 1F C0 01 C5 5C 01 01 0D AC 0E 42 03 E8 0D 48 03 E8 0E D8 03 E8 0D 48 00 32 FF 38 60 88 17 4D 9D F4 F9 0D")
+	rnInverterEx     = unhex("37 45 11 01 46 00 50 29 C2 40 C5 5C 01 01 01 00 01 01 00 01 01 00 02 02 3E 01 A0 00 00 01 5E F9 ED 00 00 00 00 00 00 00 00 00 00 00 00 85 17 AB E1 F7 B5 0D")
+)
+
+func TestRNRequestsMatchDocumentation(t *testing.T) {
+	for _, c := range []struct {
+		cid2, cid3 byte
+		want       string
+	}{
+		{0xB0, 0, "37 45 11 01 46 B0 00 00 FE F8 0D"},
+		{0xB1, 0, "37 45 11 01 46 B1 00 00 FE F7 0D"},
+		{0xC0, 1, "37 45 11 01 46 C0 C0 04 C0 01 C5 5C FC 42 0D"},
+		{0xC2, 0x40, "37 45 11 01 46 C2 C0 04 C2 40 C5 5C FB FF 0D"},
+	} {
+		got, err := rnRequest(1, c.cid2, c.cid3)
+		if err != nil || !bytes.Equal(got, unhex(c.want)) {
+			t.Errorf("%02X/%02X: %X, %v; erwartet %s", c.cid2, c.cid3, got, err, c.want)
+		}
+	}
+}
+
+func TestWriteCommandsAreRefused(t *testing.T) {
+	for _, cid2 := range []byte{0xA2, 0xA8, 0xC1, 0xC3, 0xC9, 0xD1} {
+		if _, err := rnRequest(1, cid2, 1); err == nil {
+			t.Errorf("Schreibbefehl %02X wurde nicht abgelehnt", cid2)
+		}
+	}
+	for cid2 := 0; cid2 < 256; cid2++ {
+		if _, err := paceRequest(0, byte(cid2)); err == nil && cid2 != 0x42 && cid2 != 0x44 {
+			t.Errorf("PACE-Befehl %02X wurde nicht abgelehnt", cid2)
+		}
+	}
+}
+
+func TestRNExample(t *testing.T) {
+	// Muell davor und Teilstuecke duerfen nicht stoeren.
+	noisy := append([]byte{0x00, 0x37, 0x45, 0xFF}, rnAnalogExample...)
+	if rnExtract(noisy[:40]) != nil {
+		t.Fatal("unvollständige Antwort angenommen")
+	}
+	frame := rnExtract(noisy)
+	if !bytes.Equal(frame, rnAnalogExample) {
+		t.Fatalf("Rahmen nicht erkannt: %X", frame)
+	}
+	broken := bytes.Clone(rnAnalogExample)
+	broken[30] ^= 1
+	if rnExtract(broken) != nil {
+		t.Fatal("falsche Prüfsumme angenommen")
+	}
+
+	data, err := rnPayload(frame, 0xB0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packs, err := rnAnalog(data)
+	if err != nil || len(packs) != 1 {
+		t.Fatal(packs, err)
+	}
+	data, err = rnPayload(rnExtract(rnWarningExample), 0xB1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rnWarnings(data, packs); err != nil {
+		t.Fatal(err)
+	}
+	p := packs[0]
+	if p.Address != 1 || p.Current != -14.39 || p.Voltage != 51.345 || p.Remaining != 136.59 ||
+		p.Full != 290 || p.Design != 280 || p.Cycles != 3 || p.SOC != 47 || *p.SOH != 100 {
+		t.Errorf("Werte falsch: %+v", p)
+	}
+	if len(p.Cells) != 16 || p.Cells[0] != 3.213 || p.Cells[15] != 3.205 {
+		t.Errorf("Zellen falsch: %v", p.Cells)
+	}
+	if len(p.Temps) != 6 || p.Temps[5] != (Temp{"Umgebung", 27.8}) {
+		t.Errorf("Temperaturen falsch: %v", p.Temps)
+	}
+	if !*p.ChargeMOS || !*p.DischMOS || *p.MaxCharge != 35 || *p.MaxDisch != 155.5 {
+		t.Errorf("Status falsch: %+v", p)
+	}
+	if p.Warnings != nil || p.Protections != nil || p.Balancing != nil {
+		t.Errorf("unerwartete Meldungen: %+v", p)
+	}
+}
+
+func TestRNTwoPacks(t *testing.T) {
+	data, _ := rnPayload(rnAnalogExample, 0xB0, 0)
+	second := bytes.Clone(data[1:])
+	second[0] = 2
+	packs, err := rnAnalog(append(append([]byte{2}, data[1:]...), second...))
+	if err != nil || len(packs) != 2 || packs[1].Address != 2 || packs[1].Voltage != 51.345 {
+		t.Fatal(packs, err)
+	}
+	if _, err := rnAnalog(data[:20]); err == nil {
+		t.Fatal("gekürzte Daten angenommen")
+	}
+}
+
+func TestRNSettings(t *testing.T) {
+	data, err := rnPayload(rnExtract(rnOVPExample), 0xC0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := rnDecodeSetting(0xC0, 1, data)
+	if len(v) != 7 || v[1].Value != "3,650 V" || v[4].Value != "3,800 V" {
+		t.Errorf("%v", v)
+	}
+	data, err = rnPayload(rnExtract(rnInverterEx), 0xC2, 0x40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v = rnDecodeSetting(0xC2, 0x40, data)
+	want := []Value{{"Max. Ladespannung", "57,4 V"}, {"Min. Entladespannung", "41,6 V"},
+		{"Max. Ladestrom", "35,0 A"}, {"Max. Entladestrom", "-155,5 A"}}
+	if !reflect.DeepEqual(v, want) {
+		t.Errorf("%v", v)
+	}
+}
+
+// Beispiel aus dem Kommentar von GobelBms_PC200.cpp (BSC).
+func TestPACEExample(t *testing.T) {
+	req, _ := paceRequest(0, 0x42)
+	if string(req) != "~25004642E002FFFD06\r" {
+		t.Errorf("Anfrage falsch: %q", req)
+	}
+	resp := unhex("7E3235303034363030463037413030303131303044343230443134304431333044313330443133304431333044313330443133304431313044313230443133304431313044313130443132304431303044313330363042423730424237304242383042423630424233304242443030303044313535313238453033313338383030303031333838453341430D")
+	frame := paceExtract(resp)
+	if frame == nil {
+		t.Fatal("Rahmen nicht erkannt")
+	}
+	data, err := pacePayload(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packs, err := paceAnalog(data, 0)
+	if err != nil || len(packs) != 1 {
+		t.Fatal(packs, err)
+	}
+	p := packs[0]
+	if p.Voltage != 53.589 || p.Remaining != 47.5 || p.Full != 50 || p.SOC != 95 || p.Cells[0] != 3.394 || p.Temps[0].Value != 26.8 {
+		t.Errorf("%+v", p)
+	}
+}

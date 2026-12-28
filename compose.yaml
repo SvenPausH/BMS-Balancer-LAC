@@ -1,0 +1,11 @@
+services:
+  bms-balancer:
+    build: ./server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - bms-data:/data
+
+volumes:
+  bms-data:

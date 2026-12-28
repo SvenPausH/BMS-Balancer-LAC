@@ -1,0 +1,319 @@
+// Package gateway spricht mit dem ESP32: RS485 transparent ueber einen
+// TCP-Port, Bluetooth ueber ein Zeilenprotokoll auf einem zweiten.
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Standardports der ESP32-Firmware.
+const (
+	PortRS485 = 2485
+	PortBLE   = 2486
+)
+
+const dialTimeout = 4 * time.Second
+
+func dial(ctx context.Context, host string, port int) (net.Conn, error) {
+	d := net.Dialer{Timeout: dialTimeout, KeepAlive: 10 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return nil, fmt.Errorf("Gateway nicht erreichbar: %w", err)
+	}
+	return c, nil
+}
+
+// ErrTimeout meldet, dass ein Geraet nicht geantwortet hat.
+var ErrTimeout = errors.New("keine Antwort")
+
+var errEnded = errors.New("Verbindung wurde neu eingerichtet")
+
+// RS485 ist die transparente Verbindung zum Bus. Sie wird bei Bedarf auf- und
+// nach Fehlern neu aufgebaut.
+type RS485 struct {
+	Host    string
+	Port    int
+	Timeout time.Duration
+
+	mu    sync.Mutex
+	conn  net.Conn
+	ended bool
+}
+
+// Shutdown beendet die Verbindung endgueltig, spaetere Anfragen schlagen fehl.
+func (r *RS485) Shutdown() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ended = true
+	r.drop()
+}
+
+// Close gibt den Bus frei, zum Beispiel fuer die Software des Herstellers.
+func (r *RS485) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.drop()
+}
+
+func (r *RS485) drop() {
+	if r.conn != nil {
+		r.conn.Close()
+		r.conn = nil
+	}
+}
+
+// Query sendet eine Anfrage und wartet, bis extract eine Antwort findet.
+func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) []byte) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.ended {
+		return nil, errEnded
+	}
+	if r.conn == nil {
+		c, err := dial(ctx, r.Host, r.Port)
+		if err != nil {
+			return nil, err
+		}
+		r.conn = c
+	}
+	buf := make([]byte, 0, 1024)
+	chunk := make([]byte, 1024)
+
+	// Verspaetete Reste einer frueheren Antwort verwerfen.
+	for {
+		r.conn.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
+		if _, err := r.conn.Read(chunk); isTimeout(err) {
+			break
+		} else if err != nil {
+			return nil, r.lost(err)
+		}
+	}
+
+	r.conn.SetWriteDeadline(time.Now().Add(dialTimeout))
+	if _, err := r.conn.Write(request); err != nil {
+		return nil, r.lost(err)
+	}
+	r.conn.SetReadDeadline(time.Now().Add(r.Timeout))
+	for len(buf) < 16384 {
+		n, err := r.conn.Read(chunk)
+		buf = append(buf, chunk[:n]...)
+		if frame := extract(buf); frame != nil {
+			return frame, nil
+		}
+		if isTimeout(err) {
+			if len(buf) > 0 {
+				return nil, fmt.Errorf("%d Bytes empfangen, aber keine gültige Antwort", len(buf))
+			}
+			return nil, ErrTimeout
+		}
+		if err != nil {
+			return nil, r.lost(err)
+		}
+	}
+	return nil, errors.New("zu viele Daten ohne gültige Antwort")
+}
+
+func (r *RS485) lost(err error) error {
+	r.drop()
+	if errors.Is(err, io.EOF) {
+		return errors.New("Gateway hat die Verbindung beendet (RS485 von einem anderen Programm belegt?)")
+	}
+	return fmt.Errorf("Verbindung zum Gateway verloren: %w", err)
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// Device ist ein gefundenes Bluetooth-Geraet.
+type Device struct {
+	MAC  string `json:"mac"`
+	Type int    `json:"type"`
+	RSSI int    `json:"rssi"`
+	Name string `json:"name"`
+}
+
+// BLE ist die Bluetooth-Seite des Gateways. Es ist immer hoechstens ein
+// Geraet verbunden, deshalb laufen alle Aufrufe nacheinander.
+type BLE struct {
+	Host string
+	Port int
+
+	mu    sync.Mutex
+	conn  net.Conn
+	lines *bufio.Reader
+	ended bool
+}
+
+// Shutdown beendet die Verbindung endgueltig, spaetere Aufrufe schlagen fehl.
+func (b *BLE) Shutdown() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ended = true
+	b.drop()
+}
+
+func (b *BLE) drop() {
+	if b.conn != nil {
+		b.conn.Close()
+		b.conn = nil
+	}
+}
+
+func (b *BLE) send(ctx context.Context, line string) error {
+	if b.ended {
+		return errEnded
+	}
+	if b.conn == nil {
+		c, err := dial(ctx, b.Host, b.Port)
+		if err != nil {
+			return err
+		}
+		b.conn, b.lines = c, bufio.NewReader(c)
+	}
+	b.conn.SetWriteDeadline(time.Now().Add(dialTimeout))
+	if _, err := io.WriteString(b.conn, line+"\n"); err != nil {
+		b.drop()
+		return fmt.Errorf("Verbindung zum Gateway verloren: %w", err)
+	}
+	return nil
+}
+
+// receive liest bis zum Ablauf der Frist Zeilen, bis handle fertig meldet.
+func (b *BLE) receive(timeout time.Duration, handle func(word, rest string) (bool, error)) error {
+	if b.conn == nil {
+		return errors.New("Verbindung zum Gateway verloren")
+	}
+	b.conn.SetReadDeadline(time.Now().Add(timeout))
+	for {
+		line, err := b.lines.ReadString('\n')
+		if err != nil {
+			// Nach einer Fristueberschreitung kann eine halbe Zeile fehlen.
+			b.drop()
+			if isTimeout(err) {
+				return ErrTimeout
+			}
+			return errors.New("Gateway hat die Verbindung beendet (Bluetooth von einem anderen Programm belegt?)")
+		}
+		word, rest, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		if done, err := handle(word, rest); done || err != nil {
+			return err
+		}
+	}
+}
+
+// Info liefert die Statusangaben des Gateways.
+func (b *BLE) Info(ctx context.Context) (map[string]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.send(ctx, "INFO"); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	err := b.receive(5*time.Second, func(word, rest string) (bool, error) {
+		if word != "INFO" {
+			return false, nil
+		}
+		for _, f := range strings.Fields(rest) {
+			if k, v, ok := strings.Cut(f, "="); ok {
+				out[k] = v
+			}
+		}
+		return true, nil
+	})
+	return out, err
+}
+
+// Scan sucht Bluetooth-Geraete.
+func (b *BLE) Scan(ctx context.Context, seconds int) ([]Device, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.send(ctx, "SCAN "+strconv.Itoa(seconds)); err != nil {
+		return nil, err
+	}
+	devices := []Device{}
+	err := b.receive(time.Duration(seconds+10)*time.Second, func(word, rest string) (bool, error) {
+		if word == "DEV" {
+			if f := strings.SplitN(rest, " ", 4); len(f) >= 3 {
+				d := Device{MAC: strings.ToLower(f[0])}
+				d.Type, _ = strconv.Atoi(f[1])
+				d.RSSI, _ = strconv.Atoi(f[2])
+				if len(f) == 4 {
+					d.Name = strings.ToValidUTF8(strings.TrimSpace(f[3]), "?")
+				}
+				devices = append(devices, d)
+			}
+		}
+		return word == "SCANEND", nil
+	})
+	return devices, err
+}
+
+// Session verbindet ein Geraet, fuehrt use aus und trennt danach wieder,
+// damit auch die Handy-App noch an den Balancer kommt.
+func (b *BLE) Session(ctx context.Context, mac string, addrType int, use func(*Session) error) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.send(ctx, fmt.Sprintf("CONN %s %d", mac, addrType)); err != nil {
+		return err
+	}
+	err := b.receive(75*time.Second, func(word, rest string) (bool, error) {
+		if word == "ERR" {
+			return true, errors.New(rest)
+		}
+		return word == "CONNECTED", nil
+	})
+	if err != nil {
+		return err
+	}
+	useErr := use(&Session{b, ctx})
+	if b.conn != nil {
+		if err := b.send(ctx, "DISC"); err == nil {
+			b.receive(5*time.Second, func(word, _ string) (bool, error) { return word == "DISCONNECTED", nil })
+		}
+	}
+	return useErr
+}
+
+// Session ist eine bestehende Bluetooth-Verbindung.
+type Session struct {
+	b   *BLE
+	ctx context.Context
+}
+
+// Exchange sendet data und reicht Benachrichtigungen an handle weiter, bis
+// dieses fertig meldet.
+func (s *Session) Exchange(data []byte, timeout time.Duration, handle func([]byte) bool) error {
+	if err := s.b.send(s.ctx, "TX "+hex.EncodeToString(data)); err != nil {
+		return err
+	}
+	return s.b.receive(timeout, func(word, rest string) (bool, error) {
+		switch word {
+		case "ERR":
+			return true, errors.New(rest)
+		case "DISCONNECTED":
+			return true, errors.New("Bluetooth-Verbindung abgebrochen")
+		case "RX":
+			chunk, err := hex.DecodeString(rest)
+			if err != nil {
+				return true, errors.New("ungültige Daten vom Gateway")
+			}
+			return handle(chunk), nil
+		}
+		return false, nil
+	})
+}

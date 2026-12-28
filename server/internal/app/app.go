@@ -1,0 +1,434 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	"bmsbalancer/internal/bms"
+	"bmsbalancer/internal/gateway"
+	"bmsbalancer/internal/neey"
+)
+
+// PackState ist der letzte Stand eines Akkus.
+type PackState struct {
+	bms.Pack
+	Updated time.Time `json:"updated"`
+}
+
+// BalancerState ist der letzte Stand eines Balancers.
+type BalancerState struct {
+	MAC      string         `json:"mac"`
+	Info     *neey.Info     `json:"info"`
+	Settings *neey.Settings `json:"settings"`
+	Cells    *neey.Cells    `json:"cells"`
+	Updated  *time.Time     `json:"updated"`
+	Error    string         `json:"error"`
+
+	newLayout  bool
+	settingsAt time.Time
+}
+
+// State ist alles, was die Oberflaeche anzeigt.
+type State struct {
+	Now         time.Time         `json:"now"`
+	Demo        bool              `json:"demo"`
+	Version     string            `json:"version"`
+	Config      Config            `json:"config"`
+	Paused      bool              `json:"paused"`
+	Busy        string            `json:"busy"`
+	Gateway     map[string]string `json:"gateway"`
+	GatewayErr  string            `json:"gateway_error"`
+	BMSErrors   map[string]string `json:"bms_errors"` // je abgefragter Adresse
+	Packs       []PackState       `json:"packs"`
+	BalancerSet []BalancerState   `json:"balancers"`
+}
+
+// App haelt Verbindungen und Messwerte.
+type App struct {
+	Version string
+	Demo    bool
+
+	path               string
+	rs485Port, blePort int
+
+	mu         sync.Mutex // schuetzt alles darunter
+	cfg        Config
+	rs485      *gateway.RS485
+	ble        *gateway.BLE
+	paused     bool
+	busy       string
+	gwInfo     map[string]string
+	gwErr      string
+	bmsErrors  map[string]string
+	packs      map[int]PackState
+	balancers  map[string]*BalancerState
+	generation int // aendert sich mit jeder neuen Konfiguration
+
+	busMu sync.Mutex // ein ganzer Lesevorgang am RS485
+}
+
+// New laedt die Konfiguration. Ports sind nur fuer die Simulation abweichend.
+func New(path string, rs485Port, blePort int) (*App, error) {
+	cfg, err := loadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	a := &App{path: path, rs485Port: rs485Port, blePort: blePort}
+	a.apply(cfg)
+	return a, nil
+}
+
+// apply uebernimmt cfg. Der Aufrufer haelt a.mu (ausser in New).
+func (a *App) apply(cfg Config) {
+	if a.rs485 != nil {
+		go a.rs485.Shutdown()
+		go a.ble.Shutdown()
+	}
+	if cfg.Gateway != a.cfg.Gateway {
+		a.gwInfo, a.gwErr = nil, ""
+	}
+	a.rs485 = &gateway.RS485{Host: cfg.Gateway, Port: a.rs485Port, Timeout: time.Duration(cfg.RS485TimeoMS) * time.Millisecond}
+	a.ble = &gateway.BLE{Host: cfg.Gateway, Port: a.blePort}
+	a.cfg = cfg
+	a.packs = map[int]PackState{}
+	a.bmsErrors = map[string]string{}
+	old := a.balancers
+	a.balancers = map[string]*BalancerState{}
+	for _, b := range cfg.Balancers {
+		if s := old[b.MAC]; s != nil {
+			a.balancers[b.MAC] = s
+		} else {
+			a.balancers[b.MAC] = &BalancerState{MAC: b.MAC}
+		}
+	}
+	a.generation++
+}
+
+// SetConfig prueft, speichert und uebernimmt eine neue Konfiguration.
+func (a *App) SetConfig(cfg Config) error {
+	cfg.defaults()
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := saveConfig(a.path, cfg); err != nil {
+		return fmt.Errorf("Speichern fehlgeschlagen: %w", err)
+	}
+	a.apply(cfg)
+	return nil
+}
+
+// SetPaused gibt den RS485-Bus frei oder nimmt die Abfrage wieder auf.
+func (a *App) SetPaused(paused bool) {
+	a.mu.Lock()
+	a.paused = paused
+	bus := a.rs485
+	a.mu.Unlock()
+	if paused {
+		// Auf eine laufende Abfrage warten, dann den Port wirklich freigeben.
+		a.busMu.Lock()
+		bus.Close()
+		a.busMu.Unlock()
+	}
+}
+
+// Snapshot liefert eine Kopie des aktuellen Standes.
+func (a *App) Snapshot() State {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := State{
+		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Paused: a.paused, Busy: a.busy,
+		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
+		Packs: []PackState{}, BalancerSet: []BalancerState{},
+	}
+	for k, v := range a.bmsErrors {
+		s.BMSErrors[k] = v
+	}
+	for _, p := range a.packs {
+		s.Packs = append(s.Packs, p)
+	}
+	sort.Slice(s.Packs, func(i, j int) bool { return s.Packs[i].Address < s.Packs[j].Address })
+	for _, b := range a.cfg.Balancers {
+		s.BalancerSet = append(s.BalancerSet, *a.balancers[b.MAC])
+	}
+	return s
+}
+
+// Run fragt alle Geraete ab, bis ctx endet.
+func (a *App) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, loop := range []func(context.Context) time.Duration{a.pollBMS, a.pollNeey} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				wait := loop(ctx)
+				select {
+				case <-ctx.Done():
+				case <-time.After(wait):
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func (a *App) pollBMS(ctx context.Context) time.Duration {
+	a.busMu.Lock()
+	defer a.busMu.Unlock()
+	a.mu.Lock()
+	cfg, bus, paused, gen := a.cfg, a.rs485, a.paused, a.generation
+	a.mu.Unlock()
+	driver := bms.ByID(cfg.Driver)
+	if cfg.Gateway == "" || driver == nil || paused {
+		return time.Second
+	}
+	started := time.Now()
+	for _, address := range cfg.Addresses {
+		packs, err := driver.Read(ctx, bus, address)
+		a.mu.Lock()
+		if a.generation != gen {
+			a.mu.Unlock()
+			return 0
+		}
+		key := fmt.Sprint(address)
+		if err != nil {
+			a.bmsErrors[key] = err.Error()
+		} else {
+			delete(a.bmsErrors, key)
+			for _, p := range packs {
+				a.packs[p.Address] = PackState{p, time.Now()}
+			}
+		}
+		a.mu.Unlock()
+	}
+	return max(time.Duration(cfg.BMSSeconds)*time.Second-time.Since(started), 200*time.Millisecond)
+}
+
+func (a *App) pollNeey(ctx context.Context) time.Duration {
+	a.mu.Lock()
+	cfg, ble, gen := a.cfg, a.ble, a.generation
+	a.mu.Unlock()
+	if cfg.Gateway == "" {
+		return time.Second
+	}
+	started := time.Now()
+	info, err := ble.Info(ctx)
+	a.mu.Lock()
+	if a.generation != gen {
+		a.mu.Unlock()
+		return 0
+	}
+	a.gwErr = ""
+	if err != nil {
+		a.gwErr = err.Error()
+	} else {
+		a.gwInfo = info
+	}
+	a.mu.Unlock()
+	if err != nil {
+		return 5 * time.Second
+	}
+	for _, ref := range cfg.Balancers {
+		a.mu.Lock()
+		if a.generation != gen {
+			a.mu.Unlock()
+			return 0
+		}
+		state := *a.balancers[ref.MAC]
+		a.mu.Unlock()
+		err := readNeey(ctx, ble, ref, &state)
+		state.Error = ""
+		if err != nil {
+			state.Error = err.Error()
+		}
+		a.mu.Lock()
+		if a.generation == gen {
+			a.balancers[ref.MAC] = &state
+		}
+		a.mu.Unlock()
+	}
+	// In kurzen Schritten warten, damit neue Einstellungen sofort greifen.
+	for time.Since(started) < time.Duration(cfg.NeeySeconds)*time.Second && ctx.Err() == nil {
+		time.Sleep(200 * time.Millisecond)
+		a.mu.Lock()
+		changed := a.generation != gen
+		a.mu.Unlock()
+		if changed {
+			break
+		}
+	}
+	return 0
+}
+
+func readNeey(ctx context.Context, ble *gateway.BLE, ref BalancerRef, state *BalancerState) error {
+	return ble.Session(ctx, ref.MAC, ref.Type, func(s *gateway.Session) error {
+		// Einstellungen aendern sich selten: beim ersten Mal und alle 10 Minuten.
+		if state.Settings == nil || time.Since(state.settingsAt) > 10*time.Minute {
+			f, err := askNeey(s, neey.CmdDeviceInfo)
+			if err != nil {
+				return fmt.Errorf("Geräteinfo: %w", err)
+			}
+			info, err := neey.DecodeInfo(f)
+			if err != nil {
+				return err
+			}
+			if f, err = askNeey(s, neey.CmdSettings); err != nil {
+				return fmt.Errorf("Einstellungen: %w", err)
+			}
+			settings, newLayout, err := neey.DecodeSettings(f)
+			if err != nil {
+				return err
+			}
+			state.Info, state.Settings, state.newLayout, state.settingsAt = &info, &settings, newLayout, time.Now()
+		}
+		f, err := askNeey(s, neey.CmdCellInfo)
+		if err != nil {
+			return fmt.Errorf("Messwerte: %w", err)
+		}
+		cells, err := neey.DecodeCells(f, state.newLayout)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		state.Cells, state.Updated = &cells, &now
+		return nil
+	})
+}
+
+func askNeey(s *gateway.Session, command byte) ([]byte, error) {
+	req, err := neey.Request(command)
+	if err != nil {
+		return nil, err
+	}
+	var assembler neey.Assembler
+	var found []byte
+	err = s.Exchange(req, 6*time.Second, func(chunk []byte) bool {
+		for _, f := range assembler.Add(chunk) {
+			if f[4] == command {
+				found = f
+			}
+		}
+		return found != nil
+	})
+	return found, err
+}
+
+var errBusy = errors.New("es läuft bereits ein Vorgang")
+
+// exclusive haelt die regelmaessige BMS-Abfrage an, solange work laeuft.
+func (a *App) exclusive(what string, work func(cfg Config, bus *gateway.RS485) error) error {
+	a.mu.Lock()
+	switch {
+	case a.busy != "":
+		a.mu.Unlock()
+		return errBusy
+	case a.paused:
+		a.mu.Unlock()
+		return errors.New("die RS485-Abfrage ist pausiert, bitte zuerst fortsetzen")
+	case a.cfg.Gateway == "":
+		a.mu.Unlock()
+		return errors.New("bitte zuerst die Adresse des Gateways speichern")
+	}
+	a.busy = what
+	a.mu.Unlock()
+	defer a.setBusy("")
+	a.busMu.Lock()
+	defer a.busMu.Unlock()
+	a.mu.Lock()
+	cfg, bus := a.cfg, a.rs485
+	a.mu.Unlock()
+	return work(cfg, bus)
+}
+
+func (a *App) setBusy(what string) {
+	a.mu.Lock()
+	a.busy = what
+	a.mu.Unlock()
+}
+
+// Found ist das Ergebnis der BMS-Suche.
+type Found struct {
+	Driver    string `json:"driver"`
+	Name      string `json:"name"`
+	Addresses []int  `json:"addresses"`
+	Packs     []int  `json:"packs"`
+}
+
+// FindBMS probiert alle Protokolle und Adressen durch.
+func (a *App) FindBMS(ctx context.Context) (Found, error) {
+	var result Found
+	err := a.exclusive("BMS-Suche", func(_ Config, bus *gateway.RS485) error {
+		var last error
+		for _, d := range bms.Drivers {
+			seen := map[int]bool{}
+			f := Found{Driver: d.ID(), Name: d.Name()}
+			for _, address := range d.Addresses() {
+				a.setBusy(fmt.Sprintf("BMS-Suche: %s, Adresse %d", d.Name(), address))
+				packs, err := d.Read(ctx, bus, address)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err != nil {
+					if !errors.Is(err, gateway.ErrTimeout) {
+						last = fmt.Errorf("%s, Adresse %d: %w", d.Name(), address, err)
+					}
+					continue
+				}
+				added := false
+				for _, p := range packs {
+					if !seen[p.Address] {
+						seen[p.Address], added = true, true
+						f.Packs = append(f.Packs, p.Address)
+					}
+				}
+				if added {
+					f.Addresses = append(f.Addresses, address)
+				}
+			}
+			if len(f.Addresses) > 0 {
+				sort.Ints(f.Packs)
+				result = f
+				return nil
+			}
+		}
+		if last != nil {
+			return fmt.Errorf("kein BMS erkannt. Letzter Fehler: %w", last)
+		}
+		return errors.New("kein BMS hat geantwortet. Bitte Verkabelung (A/B), Pins und Baudrate prüfen")
+	})
+	return result, err
+}
+
+// FindNeey sucht Bluetooth-Geraete.
+func (a *App) FindNeey(ctx context.Context) ([]gateway.Device, error) {
+	a.mu.Lock()
+	host, ble := a.cfg.Gateway, a.ble
+	a.mu.Unlock()
+	if host == "" {
+		return nil, errors.New("bitte zuerst die Adresse des Gateways speichern")
+	}
+	return ble.Scan(ctx, 8)
+}
+
+// ReadSettings liest alle Einstellungsbloecke eines BMS, ohne etwas zu aendern.
+func (a *App) ReadSettings(ctx context.Context, address int) ([]bms.Setting, error) {
+	var out []bms.Setting
+	err := a.exclusive("Einstellungen lesen", func(cfg Config, bus *gateway.RS485) error {
+		d := bms.ByID(cfg.Driver)
+		if d == nil {
+			return errors.New("noch kein BMS eingerichtet")
+		}
+		out = d.ReadSettings(ctx, bus, address)
+		if out == nil {
+			return errors.New("für dieses BMS-Protokoll ist noch kein Lesen der Einstellungen eingebaut")
+		}
+		return ctx.Err()
+	})
+	return out, err
+}

@@ -1,0 +1,345 @@
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+let state = null;      // letzter Stand vom Server
+let draft = null;      // bearbeitete Einrichtung
+let found = {neey: null, bms: null};
+let settings = null;   // gelesene BMS-Einstellungen {address, list}
+
+// Baut Elemente; Texte landen immer als Text, nie als HTML.
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== 'list') e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  return e;
+}
+const num = (v, digits) => v.toLocaleString('de-DE', {minimumFractionDigits: digits, maximumFractionDigits: digits});
+const row = (name, value) => [el('dt', {}, name), el('dd', {}, value)];
+
+async function api(method, path, body) {
+  const r = await fetch('api/' + path, {
+    method, headers: {'X-BMS': '1', 'Content-Type': 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+
+function notice(text) {
+  $('notice').textContent = text;
+  $('notice').hidden = !text;
+}
+
+async function action(button, text, work) {
+  button.disabled = true;
+  notice(text);
+  try {
+    notice(await work() || '');
+  } catch (e) {
+    notice('Fehler: ' + e.message);
+  }
+  button.disabled = false;
+}
+
+function age(time) {
+  const s = Math.max(0, Math.round((new Date(state.now) - new Date(time)) / 1000));
+  if (s < 90) return `vor ${s} s`;
+  if (s < 5400) return `vor ${Math.round(s / 60)} min`;
+  return 'zuletzt ' + new Date(time).toLocaleString('de-DE');
+}
+const isOld = (time, seconds) => new Date(state.now) - new Date(time) > Math.max(30, seconds * 4) * 1000;
+
+function packName(address) {
+  const n = state.config.pack_names.find((p) => p.address === address);
+  return n && n.name ? n.name : 'Akku ' + address;
+}
+
+// ------------------------------------------------------------------- Akkus
+
+function cellTable(bmsCells, neeyCells, balancing) {
+  const n = Math.max(bmsCells.length, neeyCells ? neeyCells.voltages.length : 0);
+  const base = bmsCells.length ? bmsCells : neeyCells.voltages;
+  const active = base.filter((v) => v > 0);
+  const min = Math.min(...active), max = Math.max(...active);
+  const rows = [];
+  for (let i = 0; i < n; i++) {
+    const v = base[i];
+    // Balken zeigt die Lage zwischen niedrigster und hoechster Zelle.
+    const bar = el('div', {className: 'bar'});
+    bar.style.width = (v > 0 ? 6 + 94 * (max > min ? (v - min) / (max - min) : 1) : 0) + '%';
+    const mark = max > min && v === max ? ' max' : max > min && v === min ? ' min' : '';
+    rows.push(el('tr', {className: balancing.includes(i + 1) ? 'balancing' : ''},
+      el('td', {}, String(i + 1), el('span', {className: 'muted'}, mark)),
+      bmsCells.length ? el('td', {className: 'num'}, bmsCells[i] === undefined ? '–' : num(bmsCells[i], 3)) : null,
+      neeyCells ? el('td', {className: 'num'}, neeyCells.voltages[i] === undefined ? '–' : num(neeyCells.voltages[i], 3)) : null,
+      neeyCells ? el('td', {className: 'num'}, neeyCells.resistances[i] === undefined ? '–' : num(neeyCells.resistances[i] * 1000, 0)) : null,
+      el('td', {className: 'barcell'}, bar)));
+  }
+  return el('div', {className: 'wide'}, el('table', {className: 'cells'},
+    el('thead', {}, el('tr', {}, el('th', {}, 'Zelle'),
+      bmsCells.length ? el('th', {className: 'num'}, 'BMS (V)') : null,
+      neeyCells ? el('th', {className: 'num'}, 'Neey (V)') : null,
+      neeyCells ? el('th', {className: 'num'}, 'Leitung (mΩ)') : null,
+      el('th', {}, 'Lage'))),
+    el('tbody', {}, rows)));
+}
+
+function balancerPart(b) {
+  const ref = state.config.balancers.find((r) => r.mac === b.mac);
+  const parts = [el('h3', {}, 'Neey ' + (ref.name || b.mac))];
+  if (b.error) parts.push(el('p', {className: 'alert'}, 'Balancer: ' + b.error));
+  if (b.cells) {
+    const c = b.cells, s = b.settings;
+    if (c.errors) parts.push(el('p', {className: 'alert'}, c.errors.join(', ')));
+    parts.push(el('dl', {className: isOld(b.updated, state.config.neey_seconds) ? 'stale' : ''},
+      row('Zustand', c.status),
+      row('Ausgleichsstrom', num(c.current, 2) + ' A'),
+      row('Temperatur', c.temps.map((t) => num(t, 1)).join(' / ') + ' °C'),
+      s && row('Ausgleich', s.enabled ? 'eingeschaltet' : 'ausgeschaltet'),
+      s && row('Start ab / Schlaf unter', `${num(s.start_v, 2)} V / ${num(s.sleep_v, 2)} V`),
+      s && row('Auslösung ab', num(s.trigger_v * 1000, 0) + ' mV Unterschied'),
+      s && row('Max. Strom', num(s.max_current_a, 1) + ' A'),
+      s && row('Zellen, Typ, Kapazität', `${s.cell_count}, ${s.battery_type}, ${num(s.capacity_ah, 0)} Ah`),
+      b.info && row('Gerät', `${b.info.model}, ${b.info.hardware}, ${b.info.software}`),
+      row('Gelesen', age(b.updated))));
+  } else if (!b.error) {
+    parts.push(el('p', {className: 'muted'}, 'Wird gelesen …'));
+  }
+  return parts;
+}
+
+// Fasst "Zellen 1", "Zellen 2" ... zu einer Zeile zusammen.
+function temperatures(temps) {
+  const groups = new Map();
+  for (const t of temps) {
+    const name = t.name.replace(/ \d+$/, '');
+    groups.set(name, [...(groups.get(name) || []), num(t.value, 1)]);
+  }
+  return [...groups].map(([name, values]) => el('div', {}, `${name} ${values.join(' / ')} °C`));
+}
+
+function packCard(p) {
+  const balancers = state.balancers.filter((b) =>
+    state.config.balancers.find((r) => r.mac === b.mac).pack === p.address);
+  const neey = balancers.find((b) => b.cells);
+  const old = isOld(p.updated, state.config.bms_seconds);
+  const cells = p.cells.filter((v) => v > 0);
+  const spread = cells.length ? (Math.max(...cells) - Math.min(...cells)) * 1000 : 0;
+  const onoff = (v) => v === null ? '–' : v ? 'ein' : 'aus';
+  return el('section', {className: 'card'},
+    el('div', {className: 'top'}, el('h2', {}, packName(p.address)),
+      el('span', {className: old ? 'bad' : 'muted'}, (old ? 'veraltet, ' : '') + age(p.updated))),
+    el('div', {className: old ? 'stale' : ''},
+      el('div', {className: 'big'},
+        el('div', {}, el('strong', {}, num(p.soc, 0) + ' %'), ' ', el('span', {}, 'Ladestand')),
+        el('div', {}, el('strong', {}, num(p.voltage, 2) + ' V')),
+        el('div', {}, el('strong', {}, num(p.current, 2) + ' A')),
+        el('div', {}, el('strong', {}, num(spread, 0) + ' mV'), ' ', el('span', {}, 'Zellunterschied'))),
+      p.protections && el('p', {className: 'alert'}, 'Schutz aktiv: ' + p.protections.join(', ')),
+      p.warnings && el('p', {className: 'alert'}, 'Warnung: ' + p.warnings.join(', ')),
+      el('dl', {},
+        row('Kapazität', `${num(p.remaining_ah, 1)} von ${num(p.full_ah, 1)} Ah (Nennwert ${num(p.design_ah, 0)} Ah)`),
+        p.soh !== null && row('Zustand (SOH)', num(p.soh, 0) + ' %'),
+        row('Zyklen', String(p.cycles)),
+        row('Laden / Entladen', onoff(p.charge_mos) + ' / ' + onoff(p.discharge_mos)),
+        p.max_charge_a !== null && row('Erlaubter Strom', `Laden ${num(p.max_charge_a, 0)} A, Entladen ${num(p.max_discharge_a, 0)} A`),
+        p.temps && row('Temperaturen', temperatures(p.temps)))),
+    cellTable(p.cells, neey ? neey.cells : null, p.balancing || []),
+    balancers.map(balancerPart));
+}
+
+function viewPacks() {
+  if (!state.config.gateway) {
+    return [el('div', {className: 'card'}, el('h2', {}, 'Noch nicht eingerichtet'),
+      el('p', {}, 'Trage zuerst die IP-Adresse des ESP32 ein und suche dann nach BMS und Balancern.'),
+      el('p', {}, el('a', {href: '#einrichten'}, 'Zur Einrichtung')))];
+  }
+  const errors = Object.entries(state.bms_errors).map(([a, text]) =>
+    el('p', {className: 'alert'}, `BMS-Adresse ${a}: ${text}`));
+  const packs = state.packs.map(packCard);
+  const shown = new Set(state.packs.map((p) => p.address));
+  const loose = state.balancers.filter((b) => {
+    const pack = state.config.balancers.find((r) => r.mac === b.mac).pack;
+    return pack === null || !shown.has(pack);
+  });
+  for (const b of loose) {
+    packs.push(el('section', {className: 'card'}, balancerPart(b),
+      b.cells ? cellTable([], b.cells, []) : null));
+  }
+  if (!packs.length && !errors.length) {
+    errors.push(el('p', {className: 'muted'}, state.config.driver ? 'Warte auf Messwerte …' : 'Noch kein BMS eingerichtet.'));
+  }
+  return [state.paused ? el('p', {className: 'alert'}, 'Die BMS-Abfrage ist pausiert. Unter „Einrichten“ kannst du sie fortsetzen.') : null,
+    ...errors, el('div', {className: 'packs'}, packs)].filter(Boolean);
+}
+
+// ----------------------------------------------------------- BMS-Einstellungen
+
+function viewSettings() {
+  const addresses = state.packs.map((p) => p.address);
+  const select = el('select', {id: 'address'}, addresses.map((a) =>
+    el('option', {value: a, selected: settings && settings.address === a}, packName(a))));
+  const card = el('div', {className: 'card'}, el('h2', {}, 'Einstellungen im BMS'),
+    el('p', {}, 'Liest alle beschriebenen Einstellungen. Es wird nichts verändert. Wo der Aufbau noch nicht bekannt ist, stehen die Rohdaten.'),
+    el('div', {className: 'row'}, el('label', {}, 'Akku', select),
+      el('button', {className: 'main', disabled: !addresses.length, onclick: (e) => action(e.target, 'Einstellungen werden gelesen, das dauert bis zu einer halben Minute.', async () => {
+        const address = Number(select.value);
+        settings = {address, list: await api('POST', 'settings/' + address)};
+        render(true);
+      })}, 'Einstellungen lesen'),
+      settings && el('button', {onclick: saveSettings}, 'Als Datei speichern')));
+  if (settings) {
+    card.append(el('div', {className: 'wide'}, el('table', {},
+      el('thead', {}, el('tr', {}, ['Code', 'Name', 'Werte', 'Rohdaten'].map((h) => el('th', {}, h)))),
+      el('tbody', {}, settings.list.map((s) => el('tr', {},
+        el('td', {}, s.code), el('td', {}, s.name),
+        el('td', {className: s.error ? 'muted' : ''}, s.error || (s.values || []).map((v) => el('div', {}, `${v.name}: ${v.value}`))),
+        el('td', {className: 'raw'}, s.raw)))))));
+  }
+  return [card];
+}
+
+function saveSettings() {
+  const lines = settings.list.map((s) => `${s.code}\t${s.name}\t${s.error || s.raw}` +
+    (s.values || []).map((v) => `\n\t\t${v.name}: ${v.value}`).join(''));
+  const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type: 'text/plain'}));
+  el('a', {href: url, download: `bms-einstellungen-adresse-${settings.address}.txt`}).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ------------------------------------------------------------------ Einrichten
+
+const saveDraft = async () => {
+  await api('PUT', 'config', draft);
+  await refresh();
+  draft = null;
+  render(true);
+  return 'Gespeichert.';
+};
+
+function field(label, object, key, attrs) {
+  const number = attrs && attrs.type === 'number';
+  return el('label', {className: number ? 'short' : ''}, label,
+    el('input', {value: object[key], ...attrs, oninput: (e) => { object[key] = number ? Number(e.target.value) : e.target.value; }}));
+}
+
+function viewSetup() {
+  if (!draft) draft = structuredClone(state.config);
+  const known = [...new Set([...state.packs.map((p) => p.address), ...draft.addresses.filter((a) => a !== 255),
+    ...((found.bms && found.bms.packs) || [])])].sort((a, b) => a - b);
+  for (const a of known) if (!draft.pack_names.some((p) => p.address === a)) draft.pack_names.push({address: a, name: ''});
+  draft.pack_names.sort((a, b) => a.address - b.address);
+
+  const gateway = el('section', {className: 'card'}, el('h2', {}, '1. Gateway (ESP32)'),
+    el('div', {className: 'row'}, field('IP-Adresse', draft, 'gateway', {placeholder: '192.168.1.50'}),
+      el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern')),
+    el('p', {className: state.gateway_error ? 'bad' : 'muted'}, gatewayText()));
+
+  const bmsPart = el('section', {className: 'card'}, el('h2', {}, '2. BMS am RS485'),
+    el('p', {}, draft.driver
+      ? `Protokoll ${draft.driver === 'rn' ? 'Gobel RN (RN150)' : 'PACE V2.5'}, abgefragte Adressen: ${draft.addresses.map((a) => a === 255 ? 'alle gemeinsam' : a).join(', ')}`
+      : 'Noch kein BMS eingerichtet.'),
+    el('div', {className: 'row'}, el('button', {className: 'main', disabled: !state.config.gateway, onclick: (e) =>
+      action(e.target, 'BMS wird gesucht. Das kann eine Minute dauern.', async () => {
+        found.bms = await api('POST', 'find-bms');
+        draft.driver = found.bms.driver;
+        draft.addresses = found.bms.addresses;
+        await saveDraft();
+        return `Gefunden: ${found.bms.packs.length} Akku(s) mit ${found.bms.name}.`;
+      })}, 'BMS suchen'),
+      el('button', {onclick: (e) => action(e.target, '', async () => {
+        await api('POST', state.paused ? 'resume' : 'pause');
+        await refresh();
+        render(true);
+        return state.paused ? 'RS485 ist frei. Jetzt kann ein anderes Programm über das Gateway zugreifen.' : 'Abfrage läuft wieder.';
+      })}, state.paused ? 'Abfrage fortsetzen' : 'Abfrage pausieren')),
+    draft.pack_names.length ? el('div', {className: 'row'}, draft.pack_names.map((p) =>
+      field('Name für Adresse ' + p.address, p, 'name', {placeholder: 'Akku ' + p.address, maxLength: 40}))) : null);
+
+  const packOptions = (b) => el('select', {onchange: (e) => { b.pack = e.target.value === '' ? null : Number(e.target.value); }},
+    el('option', {value: ''}, 'keiner'),
+    known.map((a) => el('option', {value: a, selected: b.pack === a}, packName(a))));
+  const neeyPart = el('section', {className: 'card'}, el('h2', {}, '3. Neey-Balancer'),
+    el('p', {className: 'muted'}, 'Die Handy-App muss geschlossen sein, sonst ist der Balancer belegt.'),
+    el('div', {className: 'row'}, el('button', {className: 'main', disabled: !state.config.gateway, onclick: (e) =>
+      action(e.target, 'Bluetooth-Geräte werden gesucht …', async () => {
+        found.neey = await api('POST', 'find-neey');
+        found.neey.sort((a, b) => b.rssi - a.rssi);
+        render(true);
+        return `${found.neey.length} Bluetooth-Geräte gefunden.`;
+      })}, 'Balancer suchen')),
+    found.neey ? el('div', {className: 'wide'}, el('table', {},
+      el('thead', {}, el('tr', {}, ['Name', 'Adresse', 'Empfang', ''].map((h) => el('th', {}, h)))),
+      el('tbody', {}, found.neey.map((d) => el('tr', {}, el('td', {}, d.name || 'ohne Namen'), el('td', {}, d.mac), el('td', {}, d.rssi + ' dBm'),
+        el('td', {}, el('button', {disabled: draft.balancers.some((b) => b.mac === d.mac), onclick: () => {
+          draft.balancers.push({mac: d.mac, type: d.type, name: '', pack: null});
+          render(true);
+        }}, 'Übernehmen'))))))) : null,
+    draft.balancers.map((b, i) => el('div', {className: 'row'},
+      field(b.mac, b, 'name', {placeholder: 'Name', maxLength: 40}),
+      el('label', {}, 'gehört zu', packOptions(b)),
+      el('button', {onclick: () => { draft.balancers.splice(i, 1); render(true); }}, 'Entfernen'))));
+
+  const timing = el('section', {className: 'card'}, el('h2', {}, '4. Abfrage'),
+    el('div', {className: 'row'},
+      field('BMS alle (s)', draft, 'bms_seconds', {type: 'number', min: 1, max: 3600}),
+      field('Neey alle (s)', draft, 'neey_seconds', {type: 'number', min: 5, max: 3600}),
+      field('RS485-Wartezeit (ms)', draft, 'rs485_timeout', {type: 'number', min: 100, max: 10000})),
+    el('div', {className: 'row'},
+      el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Alles speichern')));
+  return [el('div', {className: 'setup'}, gateway, bmsPart, neeyPart, timing)];
+}
+
+// ---------------------------------------------------------------------- Rahmen
+
+function gatewayText() {
+  if (!state.config.gateway) return 'Gateway nicht eingerichtet';
+  if (state.gateway_error) return state.gateway_error;
+  if (!state.gateway) return 'Gateway wird verbunden …';
+  const g = state.gateway;
+  return `Gateway ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm`;
+}
+
+const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#einrichten': viewSetup};
+
+// Nur die Akku-Ansicht zeichnet sich laufend neu, sonst gingen Eingaben verloren.
+function render(force) {
+  if (!state) return;
+  const page = views[location.hash] ? location.hash : '#akkus';
+  document.querySelectorAll('nav a').forEach((a) =>
+    a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  $('gateway').textContent = (state.demo ? 'Demo mit simulierten Geräten · ' : '') + gatewayText();
+  $('gateway').className = state.gateway_error ? 'bad' : '';
+  $('footer').textContent = `Version ${state.version}. Diese Version liest nur, sie verändert nichts an BMS und Balancern.`;
+  if (state.busy) notice(state.busy + ' …');
+  if (page === '#akkus' || force) $('main').replaceChildren(...views[page]());
+}
+
+async function refresh() {
+  state = await api('GET', 'state');
+}
+
+async function tick() {
+  try {
+    await refresh();
+    render(false);
+  } catch (e) {
+    notice('Das Programm antwortet nicht. Läuft es noch?');
+    tick.failed = true;
+    setTimeout(tick, 3000);
+    return;
+  }
+  if (tick.failed) {
+    tick.failed = false;
+    notice('');
+  }
+  setTimeout(tick, 2000);
+}
+
+addEventListener('hashchange', () => { draft = null; notice(''); render(true); });
+refresh().then(() => render(true)).catch(() => {}).finally(tick);
