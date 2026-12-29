@@ -93,6 +93,7 @@ type Cells struct {
 	Current     float64   `json:"current"` // A
 	Temps       []float64 `json:"temps"`   // Grad C
 	Errors      []string  `json:"errors"`
+	Uptime      *uint32   `json:"uptime_s"` // seit dem letzten Einschalten, RunTime in der App
 }
 
 // Settings sind die am Balancer eingestellten Werte.
@@ -170,6 +171,10 @@ func DecodeCells(f []byte, newLayout bool) (Cells, error) {
 	currentAt, temps, faults := 217, []int{221, 225}, 229
 	if newLayout {
 		currentAt, temps, faults = 218, []int{226, 230, 234, 238}, 266
+	}
+	if !newLayout {
+		uptime := binary.LittleEndian.Uint32(f[254:])
+		c.Uptime = &uptime
 	}
 	c.Current = f32(f, currentAt)
 	for _, at := range temps {

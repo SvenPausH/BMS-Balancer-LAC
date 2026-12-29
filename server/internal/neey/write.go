@@ -48,7 +48,7 @@ func Fields(info Info, s Settings, newLayout bool) ([]Field, error) {
 		return nil, fmt.Errorf("das Modell %q kann dieses Programm bisher nur lesen", info.Model)
 	}
 	fields := []Field{
-		{Key: "enabled", Name: "Ausgleich", Max: 1, Options: []string{"ausgeschaltet", "eingeschaltet"}, register: 0x0D, integer: true},
+		{Key: "enabled", Name: "Ausgleich (Equalizing)", Max: 1, Options: []string{"ausgeschaltet", "eingeschaltet"}, register: 0x0D, integer: true},
 		{Key: "cell_count", Name: "Zellen (Qty)", Min: 2, Max: 24, register: 0x01, integer: true},
 		{Key: "trigger_v", Name: "Startdifferenz (Startup DifVol)", Unit: "V", Min: .001, Max: 1, Digits: 3, register: 0x02},
 		{Key: "stop_diff_v", Name: "Stoppdifferenz (Stop DifVol)", Unit: "V", Min: .001, Max: 1, Digits: 3, register: 0x1A},

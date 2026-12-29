@@ -433,6 +433,7 @@ func (g *Gateway) neeyFrame(pack int, cmd byte) []byte {
 			f[216] = 5
 			put(217, 2.1)
 		}
+		le.PutUint32(f[254:], uint32(356*3600+time.Since(g.started).Seconds()))
 		put(221, 27.4)
 		put(225, 27.9)
 	case 4:

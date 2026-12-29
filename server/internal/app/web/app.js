@@ -104,6 +104,17 @@ function cellTable(bmsCells, neeyCells, balancing) {
     el('tbody', {}, rows)));
 }
 
+const duration = (s) => s >= 48 * 3600 ? `${Math.floor(s / 86400)} Tage ${Math.floor(s / 3600) % 24} h`
+  : `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
+
+// Zellwerte wie auf der Statusseite der Neey-App.
+function neeyVoltages(c) {
+  const v = c.voltages.filter((x) => x > 0);
+  if (!v.length) return '–';
+  const min = Math.min(...v), max = Math.max(...v);
+  return `${num(min, 3)} bis ${num(max, 3)}\u00a0V, Mittel ${num(v.reduce((a, b) => a + b) / v.length, 3)}\u00a0V, Differenz ${num((max - min) * 1000, 0)}\u00a0mV`;
+}
+
 function balancerPart(b) {
   const ref = state.config.balancers.find((r) => r.mac === b.mac);
   const parts = [el('h3', {}, 'Neey ' + (ref.name || b.mac))];
@@ -113,9 +124,12 @@ function balancerPart(b) {
     if (c.errors) parts.push(el('p', {className: 'alert'}, c.errors.join(', ')));
     parts.push(el('dl', {className: isOld(b.updated, state.config.neey_seconds) ? 'stale' : ''},
       row('Zustand', c.status),
+      row('Alarme', c.errors ? c.errors.length + ' (siehe oben)' : 'keine (Zellen, Messleitungen, Temperaturen normal)'),
+      row('Gesamtspannung', num(c.total, 2) + ' V'),
+      row('Zellen', neeyVoltages(c)),
       row('Ausgleichsstrom', num(c.current, 2) + ' A'),
       row('Temperatur', c.temps.map((t) => num(t, 1)).join(' / ') + ' °C'),
-      s && row('Ausgleich', s.enabled ? 'eingeschaltet' : 'ausgeschaltet'),
+      s && row('Ausgleich (Equalizing)', s.enabled ? 'eingeschaltet' : 'ausgeschaltet'),
       s && row('Zellen (Qty)', String(s.cell_count)),
       s && row('Startdifferenz (Startup DifVol)', num(s.trigger_v, 3) + ' V'),
       s && row('Max. Strom (Max EquCur)', num(s.max_current_a, 3) + ' A'),
@@ -125,6 +139,9 @@ function balancerPart(b) {
       s && row('Akkutyp (BatType)', s.battery_type),
       s && row('Summer (Buzzer)', s.buzzer),
       b.info && row('Gerät', `${b.info.model}, ${b.info.hardware}, ${b.info.software}`),
+      c.uptime_s !== null && row('Läuft seit (RunTime)', duration(c.uptime_s)),
+      b.info && row('Betriebszeit gesamt', `${duration(b.info.runtime_s)}, ${b.info.power_ons} Mal eingeschaltet`),
+      b.info && b.info.date && row('Hergestellt', b.info.date.replace(/^(\d{4})(\d\d)(\d\d)$/, '$3.$2.$1')),
       row('Gelesen', age(b.updated))));
   } else if (!b.error) {
     parts.push(el('p', {className: 'muted'}, 'Wird gelesen …'));

@@ -63,7 +63,7 @@ func TestWriteNeey(t *testing.T) {
 	}
 
 	r := write(c.Values, neey.Values{"max_current_a": 2.5, "start_v": 3.45, "enabled": 0, "battery_type": 1})
-	if len(r) != 4 || r[0].Name != "Ausgleich" || g.Writes.Load() != 4 {
+	if len(r) != 4 || r[0].Name != "Ausgleich (Equalizing)" || g.Writes.Load() != 4 {
 		t.Fatal(r, g.Writes.Load())
 	}
 	for _, x := range r {

@@ -84,6 +84,9 @@ func TestRealCaptures(t *testing.T) {
 			}
 			near(t, "current", v.Current, c.current, .01)
 			near(t, "temp", v.Temps[0], c.temp, .01)
+			if want, ok := map[string]uint32{"ek-24s4eb": 126803, "ek-24s10eb": 332859, "gw-24s4eb": 257597}[c.device]; ok != (v.Uptime != nil) || ok && *v.Uptime != want {
+				t.Error("Laufzeit", v.Uptime)
+			}
 			t.Log(v.Errors)
 		})
 	}
