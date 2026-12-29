@@ -51,6 +51,7 @@ func TestPackWatch(t *testing.T) {
 	}{
 		"Sprung":              {nil, pack(100, -10, 140), 5, eventSOCJump},
 		"normale Entladung":   {nil, pack(59, -100, 140), 60, ""},
+		"Absacken um 8 %":     {nil, pack(38.8, -10, 140), 5, eventSOCJump},
 		"starkes Laden":       {nil, pack(80, 130, 140), 540, ""},
 		"lange Pause":         {nil, pack(150, 50, 140), 7200, ""},
 		"Kabel ab":            {[]error{timeout, timeout}, pack(60.7, -10, 140), 20, ""},
