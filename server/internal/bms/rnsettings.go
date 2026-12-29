@@ -142,6 +142,8 @@ func rnDecodeSetting(cid2, cid3 byte, data []byte) []Value {
 		return rnDecodeFields(fields, data)
 	}
 	switch {
+	case cid2 == 0xB1:
+		return rnSwitches(data)
 	case (cid2 == 0xA0 || cid2 == 0xC2 && cid3 == 0x08) && len(data) > 0:
 		v := data[len(data)-1]
 		return []Value{{"Version", fmt.Sprintf("%d.%d", v>>4, v&15)}}
@@ -161,6 +163,35 @@ func rnDecodeSetting(cid2, cid3 byte, data []byte) []Value {
 		return rnTexts(data[2:])
 	}
 	return nil
+}
+
+// rnSwitches liest die Funktionsschalter aus der Antwort mit den Warnungen.
+func rnSwitches(data []byte) []Value {
+	r := &reader{b: data}
+	r.take(2) // Anzahl, Adresse
+	for i := 0; i < 4; i++ {
+		r.take(r.u8()) // Warnungen je Zelle und Fuehler
+	}
+	r.take(3 + 4) // Strom- und Spannungswarnungen, Schutzzustand
+	f := r.take(4)
+	if r.err != nil {
+		return nil
+	}
+	var out []Value
+	for i, name := range []string{"Signalton", "Alarm-LED", "Strombegrenzung 5 A", "Strombegrenzung 10 A",
+		"Ladestand-LEDs", "Ausgleich in Ruhe", "Ausgleich (BMS)"} {
+		v := "aus"
+		if f[0]&(1<<i) != 0 {
+			v = "ein"
+		}
+		out = append(out, Value{name, v})
+	}
+	off := bitNames(^f[1], [8]string{"", "", "", "Zelle Überspannung", "Zelle Unterspannung", "Akku Überspannung", "Akku Unterspannung", "Ladestrom"})
+	off = append(off, bitNames(^f[2], [8]string{"Entladestrom", "Zelle Übertemperatur", "Zelle Untertemperatur", "Umgebungstemperatur", "MOSFET-Temperatur"})...)
+	if len(off) == 0 {
+		off = []string{"keine"}
+	}
+	return append(out, Value{"Abgeschaltete Schutzfunktionen", strings.Join(off, ", ")})
 }
 
 func rnDecodeFields(fields []rnField, data []byte) []Value {

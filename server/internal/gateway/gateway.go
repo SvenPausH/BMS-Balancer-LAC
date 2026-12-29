@@ -54,10 +54,55 @@ type RS485 struct {
 	Port    int
 	Timeout time.Duration
 	Trace   func(Exchange) // erhaelt jeden Versuch, darf nil sein
+	// Gap meldet, ob nach den zuletzt empfangenen Bytes eine Sendepause
+	// folgt, weil ein anderer Teilnehmer vergeblich auf Antwort wartet.
+	// Darf nil sein.
+	Gap func(recent []byte) bool
 
-	mu    sync.Mutex
-	conn  net.Conn
-	ended bool
+	mu      sync.Mutex
+	conn    net.Conn
+	ended   bool
+	recent  []byte    // Ende des mitgelesenen Verkehrs
+	gapSeen time.Time // letzte erkannte Sendepause
+}
+
+// watch merkt sich das Ende des Verkehrs und meldet eine beginnende Pause.
+func (r *RS485) watch(b []byte) bool {
+	r.recent = append(r.recent, b...)
+	if drop := len(r.recent) - 64; drop > 0 {
+		r.recent = append([]byte(nil), r.recent[drop:]...)
+	}
+	if len(b) == 0 || r.Gap == nil || !r.Gap(r.recent) {
+		return false
+	}
+	r.gapSeen = time.Now()
+	return true
+}
+
+// awaitGap wartet auf die naechste Sendepause, falls es zuletzt welche gab.
+func (r *RS485) awaitGap(e *Exchange) (found bool, err error) {
+	if time.Since(r.gapSeen) > gapMemory {
+		return false, nil
+	}
+	chunk := make([]byte, 1024)
+	giveUp := time.Now().Add(gapWait)
+	for first := true; time.Now().Before(giveUp); first = false {
+		// Schon wartende Bytes koennen alt sein, darauf ist kein Verlass.
+		deadline := giveUp
+		if first {
+			deadline = time.Now().Add(2 * time.Millisecond)
+		}
+		r.conn.SetReadDeadline(deadline)
+		n, err := r.conn.Read(chunk)
+		e.Discarded = append(e.Discarded, chunk[:n]...)
+		if r.watch(chunk[:n]) && !first {
+			return true, nil
+		}
+		if err != nil && !isTimeout(err) {
+			return false, r.lost(err)
+		}
+	}
+	return false, nil
 }
 
 // Shutdown beendet die Verbindung endgueltig, spaetere Anfragen schlagen fehl.
@@ -88,6 +133,9 @@ var errDisturbed = errors.New("nur fremde oder gestörte Daten empfangen")
 const (
 	attempts = 3
 	quiet    = 40 * time.Millisecond
+
+	gapMemory = 10 * time.Second // so lange gilt der Bus als belebt
+	gapWait   = 1500 * time.Millisecond
 )
 
 // Query sendet eine Anfrage und wartet, bis extract eine Antwort findet. Stoert
@@ -139,6 +187,7 @@ func (r *RS485) Listen(ctx context.Context, d time.Duration, handle func([]byte)
 	for ctx.Err() == nil {
 		n, err := r.conn.Read(chunk)
 		if n > 0 {
+			r.watch(chunk[:n])
 			handle(chunk[:n])
 		}
 		if isTimeout(err) {
@@ -155,11 +204,16 @@ func (r *RS485) exchange(e *Exchange, extract func([]byte) []byte) ([]byte, erro
 	buf := make([]byte, 0, 1024)
 	chunk := make([]byte, 1024)
 
-	// Warten, bis der Bus kurz still ist, und alles bis dahin verwerfen.
-	for giveUp := time.Now().Add(time.Second); time.Now().Before(giveUp); {
+	gap, err := r.awaitGap(e)
+	if err != nil {
+		return nil, err
+	}
+	// Sonst warten, bis der Bus kurz still ist, und alles bis dahin verwerfen.
+	for giveUp := time.Now().Add(time.Second); !gap && time.Now().Before(giveUp); {
 		r.conn.SetReadDeadline(time.Now().Add(quiet))
 		n, err := r.conn.Read(chunk)
 		e.Discarded = append(e.Discarded, chunk[:n]...)
+		r.watch(chunk[:n])
 		if isTimeout(err) {
 			break
 		} else if err != nil {

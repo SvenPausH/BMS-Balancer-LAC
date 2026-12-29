@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -124,9 +125,21 @@ func DescribeTraffic(buf []byte) (messages []string, garbled int) {
 	}
 }
 
+// RNGap erkennt die Sendepausen des Hauptakkus. Er sucht staendig weitere Akkus
+// (E0) und wartet bei jeder unbenutzten Adresse etwa 0,25 s auf Antwort.
+func RNGap(addresses []int) func([]byte) bool {
+	return func(recent []byte) bool {
+		if len(recent) < 15 {
+			return false
+		}
+		f := recent[len(recent)-15:]
+		return len(rnExtract(f)) == 15 && f[5] == 0xE0 && !slices.Contains(addresses, int(f[3]))
+	}
+}
+
 func rnMatches(f []byte, address int, cid2, cid3 byte) bool {
 	if f[5] != 0 {
-		return f[5] < 0xA0
+		return f[5] < 0xA0 && (address == 0 || address == 0xFF || int(f[3]) == address)
 	}
 	info := f[8 : len(f)-3]
 	if len(info) < 2 || info[0] != cid2 || info[1] != cid3 {
@@ -151,11 +164,17 @@ func rnQuery(ctx context.Context, bus Bus, address int, cid2, cid3 byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	resp, err := bus.Query(ctx, req, func(buf []byte) []byte { return rnAnswer(buf, address, cid2, cid3) })
-	if err != nil {
-		return nil, err
+	for try := 1; ; try++ {
+		resp, err := bus.Query(ctx, req, func(buf []byte) []byte { return rnAnswer(buf, address, cid2, cid3) })
+		if err != nil {
+			return nil, err
+		}
+		// Eine Fehlermeldung kommt auch, wenn die Anfrage durch einen
+		// Zusammenstoss verstuemmelt ankam. Deshalb einmal nachfragen.
+		if resp[5] == 0 || try == 2 {
+			return rnPayload(resp, cid2, cid3)
+		}
 	}
-	return rnPayload(resp, cid2, cid3)
 }
 
 func rnPayload(resp []byte, cid2, cid3 byte) ([]byte, error) {
@@ -330,7 +349,9 @@ var rnSettings = []struct {
 	{0xC2, 0x08, "Protokollversion (C2)"},
 	{0xC2, 0x09, "Uhrzeit"},
 	{0xC2, 0x0A, "Akku-Seriennummer"},
-	{0xC2, 0x0B, "Funktionsschalter"},
+	// C2/0B (Funktionsschalter) beantwortet der RN150 nicht, die Schalter
+	// stehen auch in B1.
+	{0xB1, 0x00, "Funktionsschalter"},
 	{0xC2, 0x40, "Wechselrichter"},
 	{0xC8, 0x01, "Kalibrierstatus"},
 	{0xC8, 0x02, "Kalibrierwerte"},
@@ -353,6 +374,8 @@ func (RN) ReadSettings(ctx context.Context, bus Bus, address int) []Setting {
 			set.Values = rnDecodeSetting(s.cid2, s.cid3, data)
 			if set.Values == nil {
 				set.Note = "Noch nicht entschlüsselt"
+			} else if s.cid2 == 0xB1 {
+				set.Note = "Zuordnung nach der Protokollbeschreibung, nicht mit der Gobel-Software verglichen"
 			}
 		}
 		out = append(out, set)

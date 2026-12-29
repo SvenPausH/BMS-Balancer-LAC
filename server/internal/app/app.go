@@ -118,6 +118,9 @@ func (a *App) apply(cfg Config) {
 		a.gwInfo, a.gwErr = nil, ""
 	}
 	a.rs485 = &gateway.RS485{Host: cfg.Gateway, Port: a.rs485Port, Timeout: time.Duration(cfg.RS485TimeoMS) * time.Millisecond, Trace: a.trace}
+	if cfg.Driver == (bms.RN{}).ID() {
+		a.rs485.Gap = bms.RNGap(cfg.Addresses)
+	}
 	a.ble = &gateway.BLE{Host: cfg.Gateway, Port: a.blePort}
 	a.cfg = cfg
 	a.packs = map[int]PackState{}

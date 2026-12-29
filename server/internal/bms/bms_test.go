@@ -160,6 +160,17 @@ func TestOverhearRealTraffic(t *testing.T) {
 	}
 }
 
+func TestRNGap(t *testing.T) {
+	gap := RNGap([]int{1, 2})
+	scan := func(address int) []byte { f, _ := rnRequest(address, 0xE0, 2); return f }
+	if !gap(scan(9)) || !gap(append(scan(2), scan(3)...)) {
+		t.Error("Pause nicht erkannt")
+	}
+	if gap(scan(2)) || gap(append(scan(9), 0x37)) || gap(scan(9)[:14]) || gap(rnAnalogExample) {
+		t.Error("Pause erkannt, obwohl noch jemand sendet")
+	}
+}
+
 func TestRNTwoPacks(t *testing.T) {
 	data, _ := rnPayload(rnAnalogExample, 0xB0, 0)
 	second := bytes.Clone(data[1:])
@@ -222,6 +233,11 @@ func TestRNSettings(t *testing.T) {
 	if v := rnDecodeSetting(0xA3, 0, []byte("AKKU-1\x006246\x00")); len(v) != 2 || v[1].Value != "6246" {
 		t.Error(v)
 	}
+
+	// Aufbau laut Beschreibung, Schalter wie bei einem echten RN150 (D6 FB FF).
+	warnings := unhex("0102100000000000000000000000000000000004000000000100010000000000000000D6FBFF0555000000")
+	check(get(0xB1, 0, warnings), "Signalton", "aus", "Alarm-LED", "ein", "Strombegrenzung 10 A", "aus", "Ausgleich in Ruhe", "aus",
+		"Ausgleich (BMS)", "ein", "Abgeschaltete Schutzfunktionen", "keine")
 
 	// Bei unerwarteter Laenge lieber nichts anzeigen als etwas Falsches.
 	for key := range rnLayouts {
