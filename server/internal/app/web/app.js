@@ -5,6 +5,7 @@ let state = null;      // letzter Stand vom Server
 let draft = null;      // bearbeitete Einrichtung
 let found = {neey: null, bms: null};
 let searchFor = null;  // zum Suchen gewähltes BMS-Protokoll, '' = automatisch
+const debug = {minutes: '15', device: '', problem: '', values: ''}; // Angaben zur Aufzeichnung
 let events = null;     // Protokoll, nur solange die Seite offen ist
 let loginNeeded = false; // ohne Anmeldung gibt es nichts zu sehen
 let access = null;     // bearbeiteter Passwortschutz
@@ -578,13 +579,51 @@ function viewSetup() {
 
 // ------------------------------------------------------------------- Protokoll
 
+// Aufzeichnung für die Fehlersuche: alles, was über RS485 und Bluetooth geht.
+function debugPart() {
+  const d = events.debug;
+  const text = (label, key, rows, placeholder) => el('label', {className: 'full'}, label,
+    el('textarea', {value: debug[key], rows, placeholder, oninput: (e) => { debug[key] = e.target.value; }}));
+  const time = (t) => new Date(t).toLocaleString('de-DE');
+  const change = (path, done) => (e) => action(e.target, '', async () => {
+    await api('POST', path());
+    await refresh();
+    render(true);
+    return done;
+  });
+  return el('section', {className: 'card'}, el('h2', {}, 'Debug-Aufzeichnung'),
+    el('p', {}, 'Zeigt ein BMS oder Balancer falsche Werte oder antwortet es nicht? Die Aufzeichnung hält alle Nachrichten und die daraus gelesenen Werte fest, auch wenn kein Fehler gemeldet wird. Damit lässt sich das Programm für Geräte verbessern, die der Entwickler nicht selbst hat.'),
+    d.active
+      ? [el('p', {role: 'status'}, `Läuft bis ${time(d.until)}, bisher ${d.lines} Einträge. Jetzt am besten „BMS suchen“ oder die Seite öffnen, auf der etwas nicht stimmt.`),
+        el('div', {className: 'row'}, el('button', {onclick: change(() => 'debug/stop', 'Aufzeichnung beendet.')}, 'Aufzeichnung beenden'))]
+      : [d.started ? el('p', {role: 'status'}, `Letzte Aufzeichnung: ${time(d.started)} bis ${time(d.until)}, ${d.lines} Einträge.`) : null,
+        state.access.level < 2 ? el('p', {className: 'muted'}, 'Zum Starten bitte unter „Einrichten“ anmelden.')
+          : el('div', {className: 'row'}, el('label', {}, 'Dauer', el('select', {onchange: (e) => { debug.minutes = e.target.value; }},
+            [['15', '15 Minuten'], ['60', '1 Stunde'], ['1440', '24 Stunden']].map(([value, name]) =>
+              el('option', {value, selected: value === debug.minutes}, name)))),
+          el('button', {className: d.started ? '' : 'main', onclick: change(() => 'debug/start?minutes=' + debug.minutes, 'Aufzeichnung läuft.')}, d.started ? 'Neu aufzeichnen (ersetzt die letzte)' : 'Aufzeichnung starten'))],
+    d.started ? [text('BMS oder Balancer: genaue Bezeichnung und Version', 'device', 1, 'z. B. JK-B2A24S20P, Hardware 10.X'),
+      text('Was stimmt nicht?', 'problem', 3, 'z. B. Der Strom wird zehnmal zu klein angezeigt.'),
+      text('Richtige Werte laut App oder Display, zur selben Zeit', 'values', 3, 'z. B. 14:05 Uhr: 53,2 V, -12,4 A, 81 %, Zelle 1 3,325 V'),
+      el('div', {className: 'row'}, el('button', {className: 'main', onclick: (e) => action(e.target, 'Datei wird erstellt …', async () => {
+        const {text: log} = await api('GET', 'debug');
+        const head = ['Gerät: ' + debug.device, 'Fehler: ' + debug.problem, 'Richtige Werte: ' + debug.values].join('\n');
+        const url = URL.createObjectURL(new Blob([head + '\n\n' + log], {type: 'text/plain'}));
+        el('a', {href: url, download: 'bms-debug.txt'}).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return 'Datei gespeichert. Sieh sie bitte kurz durch, bevor du sie weitergibst.';
+      })}, 'Debug-Datei speichern'),
+      el('a', {href: 'https://github.com/SvenPausH/BMS-Balancer-LAC/issues/new', target: '_blank', rel: 'noopener'}, 'Auf GitHub melden und Datei anhängen'))] : null,
+    el('p', {className: 'muted'}, 'Passwörter, erkannte Seriennummern, Bluetooth- und IP-Adressen werden aus der Datei entfernt. Die Aufzeichnung liegt nur im Arbeitsspeicher und ist nach einem Neustart des Programms weg.'));
+}
+
 function viewLog() {
   if (!events) return [el('p', {className: 'muted'}, 'Protokoll wird geladen …')];
   const s = events.stats;
   const total = s.clean + s.mixed + s.disturbed + s.silent;
   const share = (n) => total ? `${n} (${num(n / total * 100, 1)} %)` : String(n);
-  return [el('section', {className: 'card'}, el('h2', {}, 'Protokoll'),
-    el('p', {}, 'Hält alle Fehler und Störungen mit den empfangenen Rohdaten fest. Zum Weitergeben als Datei speichern. Sie enthält auch die Bluetooth-Adressen der Balancer, wenn dort Fehler auftreten.'),
+  return [el('div', {className: 'setup'}, debugPart(), el('section', {className: 'card'}, el('h2', {}, 'Protokoll'),
+    el('p', {}, 'Hält alle Fehler und Störungen mit den empfangenen Rohdaten fest. Zum Weitergeben als Datei speichern. Dabei werden Seriennummern, Bluetooth- und IP-Adressen entfernt.'),
     el('div', {className: 'row'}, el('a', {className: 'button', href: 'api/log'}, 'Protokoll speichern')),
     el('h3', {}, 'RS485 seit ' + new Date(s.since).toLocaleString('de-DE')),
     el('dl', {},
@@ -596,7 +635,7 @@ function viewLog() {
       row('Anfragen mit unlesbaren Bytes', String(s.garbled))),
     el('p', {className: 'muted'}, 'Gezählt wird jeder Versuch. Nach einer Störung fragt das Programm noch einmal nach. Fremde Nachrichten kommen von den Akkus: Der Hauptakku fragt die anderen selbst ab. Diese Werte liest das Programm mit und fragt dann nicht noch einmal.'),
     el('h3', {}, 'Letzte Ereignisse, neueste zuerst'),
-    el('div', {className: 'log'}, events.lines.length ? events.lines.slice().reverse().map((l) => el('div', {}, l)) : 'Noch keine.'))];
+    el('div', {className: 'log'}, events.lines.length ? events.lines.slice().reverse().map((l) => el('div', {}, l)) : 'Noch keine.')))];
 }
 
 // ---------------------------------------------------------------------- Rahmen
@@ -629,7 +668,9 @@ function render(force) {
   $('gateway').className = state.gateway_error ? 'bad' : '';
   $('footer').textContent = `Version ${state.version}. Am BMS liest diese Version nur. Neey-Balancer verändert sie nur, wenn du es ausdrücklich bestätigst.`;
   if (state.busy && running) notice(state.busy + ' …');
-  if (page === '#akkus' || page === '#protokoll' || force) $('main').replaceChildren(...views[page]());
+  // Beim Tippen oder Auswählen auf der Protokollseite nichts unter den Fingern austauschen.
+  const typing = page === '#protokoll' && document.activeElement && document.activeElement.matches('main textarea, main select');
+  if (page === '#akkus' || page === '#protokoll' && !typing || force) $('main').replaceChildren(...views[page]());
   const status = $('gateway-status');
   if (status) {
     status.textContent = gatewayText();

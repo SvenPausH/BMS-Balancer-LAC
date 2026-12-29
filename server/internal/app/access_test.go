@@ -49,7 +49,7 @@ func TestAccess(t *testing.T) {
 			}
 		}
 		if configure != 200 {
-			for _, c := range [][2]string{{"PUT", "/api/config"}, {"PUT", "/api/access"}, {"POST", "/api/pause"}, {"POST", "/api/find-bms"}, {"POST", "/api/find-neey"}} {
+			for _, c := range [][2]string{{"PUT", "/api/config"}, {"PUT", "/api/access"}, {"POST", "/api/pause"}, {"POST", "/api/debug/start?minutes=5"}, {"POST", "/api/find-bms"}, {"POST", "/api/find-neey"}} {
 				if code, _, _ := do(cookie, c[0], c[1], "{}"); code != 401 {
 					t.Errorf("%s: %s ohne Recht möglich: %d", what, c[1], code)
 				}

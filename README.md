@@ -10,6 +10,12 @@ RN150 ──RS485──┐
 Neey ─Bluetooth┘
 ```
 
+> **Achtung, wenig getestet:** Nur das RN150 und der Neey-Balancer laufen bisher an
+> echter Hardware. Alle anderen BMS sind nach fremden Beschreibungen gebaut und wurden
+> noch nie an einem echten Gerät ausprobiert. Verlass dich bei ihnen nicht auf die
+> angezeigten Werte, bevor du sie mit der App des Herstellers verglichen hast. Stimmt
+> etwas nicht, hilft eine [Debug-Aufzeichnung](#fehler-melden-debug-aufzeichnung).
+
 Der ESP32 reicht nur Daten durch. Protokolle, Auswertung und Oberfläche stecken
 im Go-Programm.
 
@@ -288,7 +294,31 @@ den Port mit dem BMS reden und es auch verstellen.
 Die Seite „Protokoll“ zählt gestörte Abfragen und zeigt die letzten Ereignisse samt
 empfangenen Rohdaten. „Protokoll speichern“ liefert alles als Textdatei. Auf der
 Festplatte liegt es in `data/protokoll.txt` und wird auf etwa 4 MB begrenzt. Fehler
-erscheinen zusätzlich auf der Konsole.
+erscheinen zusätzlich auf der Konsole. Die gespeicherte Datei enthält keine erkannten
+Seriennummern, Bluetooth- oder IP-Adressen. In `data/protokoll.txt` selbst stehen sie noch.
+
+## Fehler melden: Debug-Aufzeichnung
+
+Zeigt ein BMS oder Neey-Balancer falsche Werte oder antwortet er nicht, hilft eine
+Aufzeichnung, das Programm zu verbessern. Sie hält alle Nachrichten über RS485 und
+Bluetooth fest und dazu, was das Programm daraus gelesen hat.
+
+1. Seite „Protokoll“, „Aufzeichnung starten“. Zum Starten ist das Recht zum
+   Konfigurieren nötig.
+2. Das tun, was nicht klappt: BMS suchen, Akkus ansehen, laden oder entladen. Beim RN150
+   auch einmal die BMS-Einstellungen lesen.
+3. Genaue Bezeichnung des Geräts, den Fehler und die richtigen Werte aus der App des
+   Herstellers eintragen. Ohne Vergleichswerte lässt sich ein Fehler oft nicht finden.
+4. „Debug-Datei speichern“, kurz durchsehen und an ein neues
+   [Issue auf GitHub](https://github.com/SvenPausH/BMS-Balancer-LAC/issues/new) anhängen.
+
+Nicht in der Datei stehen Passwörter, Schlüssel und eigene Namen der Geräte. Bluetooth-
+und IP-Adressen werden durch Nummern ersetzt, Seriennummern und BMS-Passwörter in den
+Rohdaten durch `XX`. Bei einem unbekannten BMS kann das Programm eine Seriennummer
+übersehen, deshalb bitte vor dem Veröffentlichen hineinsehen.
+
+Die Aufzeichnung endet nach der gewählten Zeit von selbst, ist auf etwa 4 MB begrenzt
+und liegt nur im Arbeitsspeicher. Nach einem Neustart des Programms ist sie weg.
 
 ## Zuverlässigkeit
 

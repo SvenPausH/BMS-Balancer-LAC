@@ -126,7 +126,7 @@ func TestWholeFlow(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/log", nil))
 	for _, want := range []string{"fremd: Anfrage E0/01 Adresse 2", "empfangen 37 45 11 02 46 E0", "BMS-Adresse 9: keine Antwort",
-		"Neey aa:aa:aa:aa:aa:aa: nicht erreichbar", "ESP32 verbunden"} {
+		"Neey <MAC 3>: nicht erreichbar", "ESP32 verbunden"} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("im Protokoll fehlt %q", want)
 		}

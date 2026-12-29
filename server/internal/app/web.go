@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"strconv"
@@ -35,7 +36,7 @@ func (a *App) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		stats, lines := a.log.snapshot()
-		reply(w, map[string]any{"stats": stats, "lines": lines}, nil)
+		reply(w, map[string]any{"stats": stats, "lines": lines, "debug": a.debug.state()}, nil)
 	})
 	mux.HandleFunc("GET /api/log", func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer
@@ -45,7 +46,7 @@ func (a *App) Handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="bms-protokoll-`+time.Now().Format("2006-01-02-1504")+`.txt"`)
-		b.WriteTo(w)
+		io.WriteString(w, a.scrub(b.String()))
 	})
 	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
 		var cfg Config
@@ -81,6 +82,7 @@ func (a *App) Handler() http.Handler {
 		reply(w, v, err)
 	})
 	a.neeyRoutes(mux)
+	a.debugRoutes(mux)
 	a.accessRoutes(mux)
 	return a.guard(mux)
 }
