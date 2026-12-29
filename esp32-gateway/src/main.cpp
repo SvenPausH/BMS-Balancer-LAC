@@ -17,7 +17,7 @@
 #include <esp_task_wdt.h>
 #include <lwip/sockets.h>
 
-static const char *FW_VERSION = "0.1.2";
+static const char *FW_VERSION = "0.1.3";
 static const uint16_t PORT_RS485 = 2485;
 static const uint16_t PORT_BLE = 2486;
 static const char *DEFAULT_PASSWORD = "bmsgateway";
@@ -142,13 +142,17 @@ static QueueHandle_t bleQueue;
 static NimBLEClient *bleClient = nullptr;
 static NimBLERemoteCharacteristic *bleChar = nullptr;
 static volatile bool bleLost = false;
+static volatile bool bleLinkEnded = true;  // die Funkverbindung ist wirklich beendet
 static volatile bool bleTcpConnected = false;
 static volatile uint32_t bleTcpPeer = 0;  // IP des Go-Programms, fuer die Statusseite
 static volatile bool neeyConnected = false;
 static volatile uint32_t bleDropped = 0;
 
 class ClientEvents : public NimBLEClientCallbacks {
-  void onDisconnect(NimBLEClient *, int) override { bleLost = true; }
+  void onDisconnect(NimBLEClient *, int) override {
+    bleLost = true;
+    bleLinkEnded = true;
+  }
 };
 static ClientEvents clientEvents;
 
@@ -185,8 +189,12 @@ static void bleForward() {
 static void bleDisconnect() {
   bleChar = nullptr;
   if (bleClient && bleClient->isConnected()) {
+    // isConnected() ist seit NimBLE 2.5 schon falsch, wenn die Trennung erst
+    // beginnt. Eine neue Verbindung wuerde dann abgelehnt.
+    bleLinkEnded = false;
     bleClient->disconnect();
-    for (int i = 0; i < 100 && bleClient->isConnected(); i++) vTaskDelay(pdMS_TO_TICKS(10));
+    for (int i = 0; i < 600 && !bleLinkEnded; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(50));
   }
   bleLost = false;
   xQueueReset(bleQueue);
@@ -220,7 +228,7 @@ static void bleConnect(const String &mac, int type) {
     bleClient->setConnectTimeout(8000);
   }
   if (!bleClient->connect(NimBLEAddress(std::string(mac.c_str()), type)))
-    return bleReply("ERR nicht erreichbar");
+    return bleReply("ERR nicht erreichbar, Code " + String(bleClient->getLastError()));
   NimBLERemoteService *service = bleClient->getService("FFE0");
   NimBLERemoteCharacteristic *chr = service ? service->getCharacteristic("FFE1") : nullptr;
   if (!chr || !chr->canNotify()) {

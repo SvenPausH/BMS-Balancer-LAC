@@ -223,6 +223,7 @@ type BLE struct {
 	conn  net.Conn
 	lines *bufio.Reader
 	ended bool
+	freed time.Time // letzte Trennung von einem Geraet
 }
 
 // Shutdown beendet die Verbindung endgueltig, spaetere Aufrufe schlagen fehl.
@@ -329,28 +330,60 @@ func (b *BLE) Scan(ctx context.Context, seconds int) ([]Device, error) {
 	return devices, err
 }
 
+// blePause liegt zwischen dem Trennen und der naechsten Verbindung. Firmware bis
+// 0.1.2 meldet DISCONNECTED schon, wenn die Trennung erst beginnt, und lehnt
+// eine sofort folgende Verbindung mit "nicht erreichbar" ab.
+const blePause = 2 * time.Second
+
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
 // Session verbindet ein Geraet, fuehrt use aus und trennt danach wieder,
 // damit auch die Handy-App noch an den Balancer kommt.
 func (b *BLE) Session(ctx context.Context, mac string, addrType int, use func(*Session) error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.send(ctx, fmt.Sprintf("CONN %s %d", mac, addrType)); err != nil {
-		return err
-	}
-	err := b.receive(75*time.Second, func(word, rest string) (bool, error) {
-		if word == "ERR" {
-			return true, errors.New(rest)
+	var err error
+	for try := 1; ; try++ {
+		if err = sleep(ctx, time.Until(b.freed.Add(blePause))); err != nil {
+			return err
 		}
-		return word == "CONNECTED", nil
-	})
-	if err != nil {
-		return err
+		started := time.Now()
+		refused := false
+		if err = b.send(ctx, fmt.Sprintf("CONN %s %d", mac, addrType)); err != nil {
+			return err
+		}
+		err = b.receive(75*time.Second, func(word, rest string) (bool, error) {
+			if word == "ERR" {
+				refused = true
+				return true, errors.New(rest)
+			}
+			return word == "CONNECTED", nil
+		})
+		if err == nil {
+			break
+		}
+		took := time.Since(started)
+		// Ein echter Verbindungsversuch dauert Sekunden. Kommt die Absage
+		// sofort, war das Gateway noch mit dem vorigen Geraet beschaeftigt.
+		if !refused || took > 2*time.Second || try == 3 {
+			return fmt.Errorf("%w (Versuch %d, nach %.1f s)", err, try, took.Seconds())
+		}
+		b.freed = time.Now()
 	}
 	useErr := use(&Session{b, ctx})
+	b.freed = time.Now()
 	if b.conn != nil {
 		if err := b.send(ctx, "DISC"); err == nil {
 			b.receive(5*time.Second, func(word, _ string) (bool, error) { return word == "DISCONNECTED", nil })
 		}
+		b.freed = time.Now()
 	}
 	return useErr
 }

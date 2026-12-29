@@ -254,6 +254,7 @@ func (g *Gateway) serveBLE(c net.Conn) {
 	start := time.Now()
 	r := bufio.NewReader(c)
 	connected := 0
+	var busyUntil time.Time // wie bei der Firmware bis 0.1.2: die Trennung dauert noch an
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -276,6 +277,9 @@ func (g *Gateway) serveBLE(c net.Conn) {
 					connected = i
 				}
 			}
+			if time.Now().Before(busyUntil) {
+				connected = 0
+			}
 			if connected == 0 {
 				fmt.Fprint(c, "ERR nicht erreichbar\n")
 			} else {
@@ -283,6 +287,7 @@ func (g *Gateway) serveBLE(c net.Conn) {
 			}
 		case "DISC":
 			connected = 0
+			busyUntil = time.Now().Add(time.Second)
 			fmt.Fprint(c, "DISCONNECTED\n")
 		case "TX":
 			req, err := hex.DecodeString(arg)
