@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"log"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -88,8 +86,6 @@ func rnExtract(buf []byte) []byte {
 	}
 }
 
-var foreignSeen sync.Map
-
 // rnAnswer sucht die Antwort auf eine bestimmte Anfrage. Die Akkus reden auf
 // demselben Bus auch untereinander. Deren Anfragen sehen aus wie Antworten, nur
 // steht an der Stelle des Rueckgabewerts der Befehl (ab A0), zum Beispiel E0:
@@ -103,11 +99,27 @@ func rnAnswer(buf []byte, address int, cid2, cid3 byte) []byte {
 		if rnMatches(f, address, cid2, cid3) {
 			return f
 		}
-		if _, known := foreignSeen.LoadOrStore(f[5], true); !known {
-			log.Printf("Fremder Verkehr am RS485 (Code %02X, wird nur einmal gemeldet): % X", f[5], f)
-		}
 		i := bytes.Index(buf, f)
 		buf = buf[i+len(f):]
+	}
+}
+
+// DescribeTraffic benennt alle gueltigen RN-Nachrichten in buf und zaehlt die
+// Bytes, die zu keiner gehoeren.
+func DescribeTraffic(buf []byte) (messages []string, garbled int) {
+	for {
+		f := rnExtract(buf)
+		if f == nil {
+			return messages, garbled + len(buf)
+		}
+		i := bytes.Index(buf, f)
+		garbled += i
+		buf = buf[i+len(f):]
+		kind := "Anfrage"
+		if f[5] < 0xA0 {
+			kind = "Antwort"
+		}
+		messages = append(messages, fmt.Sprintf("%s %02X Adresse %d", kind, f[5], f[3]))
 	}
 }
 

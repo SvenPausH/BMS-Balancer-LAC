@@ -1,12 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed web
@@ -22,6 +24,20 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, a.Snapshot(), nil)
+	})
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		stats, lines := a.log.snapshot()
+		reply(w, map[string]any{"stats": stats, "lines": lines}, nil)
+	})
+	mux.HandleFunc("GET /api/log", func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		if err := a.log.export(&b, a.Version); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="bms-protokoll-`+time.Now().Format("2006-01-02-1504")+`.txt"`)
+		b.WriteTo(w)
 	})
 	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
 		var cfg Config

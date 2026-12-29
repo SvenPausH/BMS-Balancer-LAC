@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +70,8 @@ type App struct {
 	balancers  map[string]*BalancerState
 	generation int // aendert sich mit jeder neuen Konfiguration
 
+	log *journal
+
 	busMu sync.Mutex // ein ganzer Lesevorgang am RS485
 }
 
@@ -77,7 +81,8 @@ func New(path string, rs485Port, blePort int) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{path: path, rs485Port: rs485Port, blePort: blePort}
+	a := &App{path: path, rs485Port: rs485Port, blePort: blePort,
+		log: newJournal(filepath.Join(filepath.Dir(path), "protokoll.txt"))}
 	a.apply(cfg)
 	return a, nil
 }
@@ -91,7 +96,7 @@ func (a *App) apply(cfg Config) {
 	if cfg.Gateway != a.cfg.Gateway {
 		a.gwInfo, a.gwErr = nil, ""
 	}
-	a.rs485 = &gateway.RS485{Host: cfg.Gateway, Port: a.rs485Port, Timeout: time.Duration(cfg.RS485TimeoMS) * time.Millisecond}
+	a.rs485 = &gateway.RS485{Host: cfg.Gateway, Port: a.rs485Port, Timeout: time.Duration(cfg.RS485TimeoMS) * time.Millisecond, Trace: a.trace}
 	a.ble = &gateway.BLE{Host: cfg.Gateway, Port: a.blePort}
 	a.cfg = cfg
 	a.packs = map[int]PackState{}
@@ -106,6 +111,13 @@ func (a *App) apply(cfg Config) {
 		}
 	}
 	a.generation++
+}
+
+func (a *App) trace(e gateway.Exchange) {
+	a.mu.Lock()
+	searching := strings.HasPrefix(a.busy, "BMS-Suche")
+	a.mu.Unlock()
+	a.log.exchange(e, searching)
 }
 
 // SetConfig prueft, speichert und uebernimmt eine neue Konfiguration.
@@ -161,6 +173,7 @@ func (a *App) Snapshot() State {
 
 // Run fragt alle Geraete ab, bis ctx endet.
 func (a *App) Run(ctx context.Context) {
+	a.log.note(false, "Programm %s gestartet", a.Version)
 	var wg sync.WaitGroup
 	for _, loop := range []func(context.Context) time.Duration{a.pollBMS, a.pollNeey} {
 		wg.Add(1)
@@ -203,6 +216,7 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 		key := fmt.Sprint(address)
 		if err != nil {
 			a.bmsErrors[key] = err.Error()
+			a.log.note(true, "BMS-Adresse %d: %v", address, err)
 		} else {
 			delete(a.bmsErrors, key)
 			for _, p := range packs {
@@ -237,6 +251,7 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		state.Error = ""
 		if err != nil {
 			state.Error = err.Error()
+			a.log.note(true, "Neey %s: %v", ref.MAC, err)
 		}
 		a.mu.Lock()
 		if a.generation == gen {
@@ -275,8 +290,15 @@ func (a *App) checkGateway(ctx context.Context, ble *gateway.BLE, gen int) bool 
 		return false
 	}
 	if err != nil {
+		if a.gwErr != err.Error() {
+			a.log.note(true, "ESP32: %v", err)
+		}
 		a.gwErr = err.Error()
 		return false
+	}
+	if a.gwErr != "" || a.gwInfo == nil {
+		a.log.note(true, "ESP32 verbunden: Firmware %s, läuft seit %s s, WLAN %s dBm, freier Speicher %s (Minimum %s), Reset-Grund %s",
+			info["fw"], info["uptime"], info["rssi"], info["heap"], info["minheap"], info["reset"])
 	}
 	a.gwInfo, a.gwErr = info, ""
 	return true

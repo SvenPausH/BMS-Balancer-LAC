@@ -156,6 +156,13 @@ socat pty,link=/tmp/bms,raw tcp:IP-DES-ESP32:2485
 Der Port hat kein Passwort. Wer im selben Netz ist, kann darüber mit dem BMS reden
 und es auch verstellen.
 
+## Protokoll
+
+Die Seite „Protokoll“ zählt gestörte Abfragen und zeigt die letzten Ereignisse samt
+empfangenen Rohdaten. „Protokoll speichern“ liefert alles als Textdatei. Auf der
+Festplatte liegt es in `data/protokoll.txt` und wird auf etwa 4 MB begrenzt. Fehler
+erscheinen zusätzlich auf der Konsole.
+
 ## Zuverlässigkeit
 
 - Mehrere Akkus reden am RS485 auch untereinander. Das Programm erkennt diese

@@ -2,6 +2,8 @@ services:
   bms-balancer:
     build: ./server
     restart: unless-stopped
+    environment:
+      TZ: Europe/Berlin
     ports:
       - "8080:8080"
     volumes:

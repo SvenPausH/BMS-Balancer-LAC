@@ -12,13 +12,14 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+	_ "time/tzdata" // Zeitzonen auch im leeren Docker-Image
 
 	"bmsbalancer/internal/app"
 	"bmsbalancer/internal/gateway"
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.1.3"
+var version = "0.1.4"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -38,6 +39,7 @@ func run(listen, data string, demo int) error {
 			return err
 		}
 		defer g.Close()
+		g.Noisy = true
 		rs485Port, blePort = g.RS485Port, g.BLEPort
 		// Die Demo darf echte Einstellungen nicht anfassen.
 		if data, err = os.MkdirTemp("", "bms-demo"); err != nil {

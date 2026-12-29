@@ -121,6 +121,10 @@ func TestRNIgnoresForeignTraffic(t *testing.T) {
 	if rnAnswer(rnAnalogExample, 2, 0xB0, 0) != nil || rnAnswer(rnAnalogExample, 1, 0xB1, 0) != nil {
 		t.Error("Antwort eines anderen Akkus oder Befehls angenommen")
 	}
+	messages, garbled := DescribeTraffic(append([]byte{1, 2, 3}, buf...))
+	if len(messages) != 3 || messages[1] != "Anfrage E0 Adresse 2" || messages[2] != "Antwort 00 Adresse 1" || garbled != 3 {
+		t.Error(messages, garbled)
+	}
 	refused := []byte{0x37, 0x45, 0x11, 1, 0x46, 0x04, 0, 0}
 	sum := rnChecksum(refused[2:])
 	refused = append(refused, byte(sum>>8), byte(sum), 0x0D)

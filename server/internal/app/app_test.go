@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -115,6 +116,20 @@ func TestWholeFlow(t *testing.T) {
 		}
 	}
 
+	// Das Protokoll muss Stoerungen samt Rohdaten zum Weitergeben enthalten.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/log", nil))
+	for _, want := range []string{"fremd: Anfrage E0 Adresse 2", "empfangen 37 45 11 02 46 E0", "BMS-Adresse 9: keine Antwort",
+		"Neey aa:aa:aa:aa:aa:aa: nicht erreichbar", "ESP32 verbunden"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("im Protokoll fehlt %q", want)
+		}
+	}
+	stats, lines := a.log.snapshot()
+	if stats.Clean == 0 || stats.Mixed == 0 || stats.Disturbed == 0 || stats.Silent == 0 || stats.Garbled != 0 || len(lines) == 0 {
+		t.Errorf("Zähler unplausibel: %+v", stats)
+	}
+
 	if n := g.Writes.Load(); n != 0 {
 		t.Errorf("%d Schreibbefehle gesendet", n)
 	}
@@ -163,6 +178,18 @@ func TestGatewayLossIsNoticed(t *testing.T) {
 	waitFor(t, "Verbindung", func() bool { return a.Snapshot().Gateway != nil })
 	g.Close()
 	waitFor(t, "Meldung über den Ausfall", func() bool { return a.Snapshot().GatewayErr != "" })
+}
+
+func TestJournalRotates(t *testing.T) {
+	j := newJournal(filepath.Join(t.TempDir(), "p.txt"))
+	long := strings.Repeat("x", 100_000)
+	for i := 0; i < 50; i++ {
+		j.note(false, "%s", long)
+	}
+	var b bytes.Buffer
+	if err := j.export(&b, "test"); err != nil || b.Len() < journalMaxSize || b.Len() > 2*journalMaxSize+300_000 {
+		t.Error(b.Len(), err)
+	}
 }
 
 func TestGuardAndValidation(t *testing.T) {

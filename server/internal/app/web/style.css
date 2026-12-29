@@ -49,9 +49,9 @@ td.raw { font: .82rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
 .cells td:first-child { white-space: nowrap; }
 .bar { height: .55rem; border-radius: 3px; background: var(--bar); min-width: 2px; }
 .balancing .bar { background: var(--bal); }
-button { font: inherit; padding: .45rem .9rem; border-radius: 6px; border: 1px solid var(--accent);
+button, a.button { font: inherit; padding: .45rem .9rem; border-radius: 6px; border: 1px solid var(--accent);
   background: transparent; color: var(--accent); cursor: pointer; }
-button.main { background: var(--accent); color: var(--card); }
+button.main, a.button { text-decoration: none; background: var(--accent); color: var(--card); }
 button:disabled { opacity: .5; cursor: default; }
 input, select { font: inherit; padding: .4rem .5rem; border: 1px solid var(--line); border-radius: 6px;
   background: var(--bg); color: var(--text); max-width: 100%; }
@@ -60,3 +60,5 @@ input, select { font: inherit; padding: .4rem .5rem; border: 1px solid var(--lin
 .row { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: end; margin: .7rem 0; }
 .row label { display: grid; gap: .2rem; font-size: .9rem; }
 .row label.short input { width: 7rem; }
+.log { font: .8rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.log div { padding: .25rem 0; border-bottom: 1px solid var(--line); }

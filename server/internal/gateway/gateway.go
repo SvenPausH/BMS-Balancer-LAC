@@ -38,12 +38,22 @@ var ErrTimeout = errors.New("keine Antwort")
 
 var errEnded = errors.New("Verbindung wurde neu eingerichtet")
 
+// Exchange beschreibt einen Versuch, eine Antwort zu bekommen.
+type Exchange struct {
+	Request, Received, Answer []byte
+	Discarded                 []byte // vor dem Senden empfangen und verworfen
+	Attempt                   int
+	Duration                  time.Duration
+	Err                       error
+}
+
 // RS485 ist die transparente Verbindung zum Bus. Sie wird bei Bedarf auf- und
 // nach Fehlern neu aufgebaut.
 type RS485 struct {
 	Host    string
 	Port    int
 	Timeout time.Duration
+	Trace   func(Exchange) // erhaelt jeden Versuch, darf nil sein
 
 	mu    sync.Mutex
 	conn  net.Conn
@@ -100,21 +110,29 @@ func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) 
 		r.conn = c
 	}
 	for i := 1; ; i++ {
-		frame, err := r.exchange(request, extract)
+		e := Exchange{Request: request, Attempt: i}
+		started := time.Now()
+		frame, err := r.exchange(&e, extract)
+		if r.Trace != nil {
+			e.Answer, e.Err, e.Duration = frame, err, time.Since(started)
+			r.Trace(e)
+		}
 		if !errors.Is(err, errDisturbed) || i == attempts || ctx.Err() != nil {
 			return frame, err
 		}
 	}
 }
 
-func (r *RS485) exchange(request []byte, extract func([]byte) []byte) ([]byte, error) {
+func (r *RS485) exchange(e *Exchange, extract func([]byte) []byte) ([]byte, error) {
 	buf := make([]byte, 0, 1024)
 	chunk := make([]byte, 1024)
 
 	// Warten, bis der Bus kurz still ist, und alles bis dahin verwerfen.
 	for giveUp := time.Now().Add(time.Second); time.Now().Before(giveUp); {
 		r.conn.SetReadDeadline(time.Now().Add(quiet))
-		if _, err := r.conn.Read(chunk); isTimeout(err) {
+		n, err := r.conn.Read(chunk)
+		e.Discarded = append(e.Discarded, chunk[:n]...)
+		if isTimeout(err) {
 			break
 		} else if err != nil {
 			return nil, r.lost(err)
@@ -122,13 +140,14 @@ func (r *RS485) exchange(request []byte, extract func([]byte) []byte) ([]byte, e
 	}
 
 	r.conn.SetWriteDeadline(time.Now().Add(dialTimeout))
-	if _, err := r.conn.Write(request); err != nil {
+	if _, err := r.conn.Write(e.Request); err != nil {
 		return nil, r.lost(err)
 	}
 	r.conn.SetReadDeadline(time.Now().Add(r.Timeout))
 	for len(buf) < 16384 {
 		n, err := r.conn.Read(chunk)
 		buf = append(buf, chunk[:n]...)
+		e.Received = buf
 		if frame := extract(buf); frame != nil {
 			return frame, nil
 		}

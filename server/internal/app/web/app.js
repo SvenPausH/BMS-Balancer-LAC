@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;      // letzter Stand vom Server
 let draft = null;      // bearbeitete Einrichtung
 let found = {neey: null, bms: null};
+let events = null;     // Protokoll, nur solange die Seite offen ist
 let settings = null;   // gelesene BMS-Einstellungen {address, list}
 
 // Baut Elemente; Texte landen immer als Text, nie als HTML.
@@ -307,6 +308,29 @@ function viewSetup() {
   return [el('div', {className: 'setup'}, gateway, bmsPart, neeyPart, timing)];
 }
 
+// ------------------------------------------------------------------- Protokoll
+
+function viewLog() {
+  if (!events) return [el('p', {className: 'muted'}, 'Protokoll wird geladen …')];
+  const s = events.stats;
+  const total = s.clean + s.mixed + s.disturbed + s.silent;
+  const share = (n) => total ? `${n} (${num(n / total * 100, 1)} %)` : String(n);
+  return [el('section', {className: 'card'}, el('h2', {}, 'Protokoll'),
+    el('p', {}, 'Hält alle Fehler und Störungen mit den empfangenen Rohdaten fest. Zum Weitergeben als Datei speichern. Sie enthält auch die Bluetooth-Adressen der Balancer, wenn dort Fehler auftreten.'),
+    el('div', {className: 'row'}, el('a', {className: 'button', href: 'api/log'}, 'Protokoll speichern')),
+    el('h3', {}, 'RS485 seit ' + new Date(s.since).toLocaleString('de-DE')),
+    el('dl', {},
+      row('Antwort ohne Störung', share(s.clean)),
+      row('Antwort trotz anderer Daten', share(s.mixed)),
+      row('Gestört, keine Antwort', share(s.disturbed)),
+      row('Nichts empfangen', share(s.silent)),
+      row('Fremde Nachrichten', String(s.foreign)),
+      row('Anfragen mit unlesbaren Bytes', String(s.garbled))),
+    el('p', {className: 'muted'}, 'Gezählt wird jeder Versuch. Nach einer Störung fragt das Programm noch einmal nach. Fremde Nachrichten sind vermutlich Anfragen der Akkus untereinander.'),
+    el('h3', {}, 'Letzte Ereignisse, neueste zuerst'),
+    el('div', {className: 'log'}, events.lines.length ? events.lines.slice().reverse().map((l) => el('div', {}, l)) : 'Noch keine.'))];
+}
+
 // ---------------------------------------------------------------------- Rahmen
 
 function gatewayText() {
@@ -317,9 +341,9 @@ function gatewayText() {
   return `ESP32 verbunden, Firmware ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm`;
 }
 
-const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#einrichten': viewSetup};
+const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#einrichten': viewSetup, '#protokoll': viewLog};
 
-// Nur die Akku-Ansicht zeichnet sich laufend neu, sonst gingen Eingaben verloren.
+// Nur Akkus und Protokoll zeichnen sich laufend neu, sonst gingen Eingaben verloren.
 function render(force) {
   if (!state) return;
   const page = views[location.hash] ? location.hash : '#akkus';
@@ -329,7 +353,7 @@ function render(force) {
   $('gateway').className = state.gateway_error ? 'bad' : '';
   $('footer').textContent = `Version ${state.version}. Diese Version liest nur, sie verändert nichts an BMS und Balancern.`;
   if (state.busy && running) notice(state.busy + ' …');
-  if (page === '#akkus' || force) $('main').replaceChildren(...views[page]());
+  if (page === '#akkus' || page === '#protokoll' || force) $('main').replaceChildren(...views[page]());
   const status = $('gateway-status');
   if (status) {
     status.textContent = gatewayText();
@@ -339,6 +363,7 @@ function render(force) {
 
 async function refresh() {
   state = await api('GET', 'state');
+  events = location.hash === '#protokoll' ? await api('GET', 'events') : null;
 }
 
 async function tick() {
@@ -358,5 +383,10 @@ async function tick() {
   setTimeout(tick, 2000);
 }
 
-addEventListener('hashchange', () => { draft = null; notice(''); render(true); });
+addEventListener('hashchange', () => {
+  draft = null;
+  notice('');
+  render(true);
+  if (location.hash === '#protokoll') refresh().then(() => render(true)).catch(() => {});
+});
 refresh().then(() => render(true)).catch(() => {}).finally(tick);
