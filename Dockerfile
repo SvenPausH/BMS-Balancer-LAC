@@ -9,10 +9,11 @@ RUN cp /usr/local/go/LICENSE /Go-LICENSE
 
 FROM scratch
 LABEL org.opencontainers.image.title="BMS-Balancer-LAC" \
-      org.opencontainers.image.description="BMS und Neey-Balancer auslesen und einstellen"
+      org.opencontainers.image.description="BMS und Neey-Balancer auslesen und einstellen" \
+      org.opencontainers.image.licenses="GPL-3.0-only"
 # Ohne die Zertifikate scheitert TLS zu InfluxDB und MQTT mit öffentlichem Zertifikat.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY LIZENZEN.md /
+COPY LICENSE LIZENZEN.md /
 COPY lizenzen /lizenzen
 COPY --from=build /Go-LICENSE /lizenzen/Go-LICENSE.txt
 COPY --from=build /bms-balancer /bms-balancer
