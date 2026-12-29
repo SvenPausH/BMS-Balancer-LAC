@@ -5,6 +5,8 @@ let state = null;      // letzter Stand vom Server
 let draft = null;      // bearbeitete Einrichtung
 let found = {neey: null, bms: null};
 let events = null;     // Protokoll, nur solange die Seite offen ist
+let loginNeeded = false; // ohne Anmeldung gibt es nichts zu sehen
+let access = null;     // bearbeiteter Passwortschutz
 let settings = null;   // gelesene BMS-Einstellungen {address, list}
 
 // Baut Elemente; Texte landen immer als Text, nie als HTML.
@@ -27,6 +29,10 @@ async function api(method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await r.json();
+  if (r.status === 401) {
+    loginNeeded = true;
+    render(true);
+  }
   if (!r.ok) throw new Error(data.error);
   return data;
 }
@@ -245,6 +251,45 @@ const check = (label, object, key, onchange) => el('label', {className: 'check'}
   el('input', {type: 'checkbox', checked: object[key], onchange: (e) => { object[key] = e.target.checked; if (onchange) onchange(); }}), label);
 const secret = (label, object, key) => field(label, object, key, {type: 'password', autocomplete: 'new-password',
   onfocus: (e) => e.target.select()});
+
+// Anmeldung zum Ansehen oder zum Konfigurieren.
+function viewLogin(text) {
+  const input = el('input', {type: 'password', autocomplete: 'current-password'});
+  const button = el('button', {className: 'main'}, 'Anmelden');
+  return [el('form', {className: 'card login', onsubmit: (e) => {
+    e.preventDefault();
+    action(button, 'Passwort wird geprüft …', async () => {
+      await api('POST', 'login', {password: input.value});
+      loginNeeded = false;
+      draft = null;
+      await refresh();
+      render(true);
+    });
+  }}, el('h2', {}, 'Anmelden'), el('p', {}, text),
+  el('div', {className: 'row'}, el('label', {}, 'Passwort', input), button))];
+}
+
+function accessPart() {
+  if (!access) access = {view: {on: state.access.view, password: ''}, config: {on: state.access.config, password: ''}};
+  const part = (key, label) => [check(label, access[key], 'on', () => render(true)),
+    access[key].on ? el('div', {className: 'row'}, field(state.access[key] ? 'Neues Passwort (leer = unverändert)' : 'Passwort (mindestens 8 Zeichen)',
+      access[key], 'password', {type: 'password', autocomplete: 'new-password'})) : null];
+  return el('section', {className: 'card'}, el('h2', {}, '7. Passwortschutz'),
+    part('view', 'Passwort zum Ansehen verlangen'),
+    part('config', 'Passwort zum Konfigurieren verlangen'),
+    el('p', {className: 'muted'}, access.view.on && !access.config.on
+      ? 'Wer das Passwort zum Ansehen kennt, darf dann auch konfigurieren.'
+      : 'Das Passwort zum Konfigurieren erlaubt auch das Ansehen. Beide dürfen verschieden sein.'),
+    el('p', {className: 'muted'}, 'Speichern meldet alle anderen Browser ab. Die Oberfläche selbst ist nicht verschlüsselt und gehört nur ins Heimnetz.'),
+    el('div', {className: 'row'}, el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', async () => {
+      await api('PUT', 'access', access);
+      access = null;
+      await refresh();
+      render(true);
+      return 'Passwortschutz gespeichert.';
+    })}, 'Speichern')));
+}
+
 const saveButton = () => el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern');
 
 function influxPart() {
@@ -299,6 +344,7 @@ function outputText(config, s) {
 }
 
 function viewSetup() {
+  if (state.access.level < 2) return viewLogin('Zum Konfigurieren ist ein Passwort nötig.');
   if (!draft) draft = structuredClone(state.config);
   const known = [...new Set([...state.packs.map((p) => p.address), ...draft.addresses.filter((a) => a !== 255),
     ...((found.bms && found.bms.packs) || [])])].sort((a, b) => a - b);
@@ -307,6 +353,7 @@ function viewSetup() {
 
   const gateway = el('section', {className: 'card'}, el('h2', {}, '1. Gateway (ESP32)'),
     el('div', {className: 'row'}, field('IP-Adresse', draft, 'gateway', {placeholder: '192.168.1.50'}),
+      secret('Schlüssel (falls eingerichtet)', draft, 'gateway_key'),
       el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern')),
     el('p', {id: 'gateway-status', role: 'status'}));
 
@@ -362,7 +409,7 @@ function viewSetup() {
       field('RS485-Wartezeit (ms)', draft, 'rs485_timeout', {type: 'number', min: 100, max: 10000})),
     el('div', {className: 'row'},
       el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Alles speichern')));
-  return [el('div', {className: 'setup'}, gateway, bmsPart, neeyPart, timing, influxPart(), mqttPart())];
+  return [el('div', {className: 'setup'}, gateway, bmsPart, neeyPart, timing, influxPart(), mqttPart(), accessPart())];
 }
 
 // ------------------------------------------------------------------- Protokoll
@@ -402,7 +449,15 @@ const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#einrichten
 
 // Nur Akkus und Protokoll zeichnen sich laufend neu, sonst gingen Eingaben verloren.
 function render(force) {
+  if (loginNeeded) {
+    if (force) {
+      $('gateway').textContent = $('footer').textContent = '';
+      $('main').replaceChildren(...viewLogin('Zum Ansehen ist ein Passwort nötig.'));
+    }
+    return;
+  }
   if (!state) return;
+  $('logout').hidden = !(state.access.level === 2 ? state.access.config || state.access.view : state.access.view);
   const page = views[location.hash] ? location.hash : '#akkus';
   document.querySelectorAll('nav a').forEach((a) =>
     a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
@@ -428,10 +483,18 @@ async function refresh() {
 }
 
 async function tick() {
+  if (loginNeeded) {
+    setTimeout(tick, 1000);
+    return;
+  }
   try {
     await refresh();
     render(false);
   } catch (e) {
+    if (loginNeeded) {
+      setTimeout(tick, 1000);
+      return;
+    }
     notice('Das Programm antwortet nicht. Läuft es noch?');
     tick.failed = true;
     setTimeout(tick, 3000);
@@ -444,8 +507,14 @@ async function tick() {
   setTimeout(tick, 2000);
 }
 
+$('logout').addEventListener('click', (e) => action(e.target, '', async () => {
+  await api('POST', 'logout');
+  draft = access = null;
+  await refresh().catch(() => {});
+  render(true);
+}));
 addEventListener('hashchange', () => {
-  draft = null;
+  draft = access = null;
   notice('');
   render(true);
   if (location.hash === '#protokoll') refresh().then(() => render(true)).catch(() => {});

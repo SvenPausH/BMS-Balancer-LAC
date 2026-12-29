@@ -73,3 +73,10 @@ func TestQueryUsesGaps(t *testing.T) {
 		t.Errorf("nur %d von 20 Anfragen beim ersten Versuch beantwortet", first)
 	}
 }
+
+func TestKeyProof(t *testing.T) {
+	// Vergleichswert: printf 'abc:2485' | openssl dgst -sha256 -hmac geheimer-schluessel
+	if got := KeyProof("geheimer-schluessel", "abc", 2485); got != "de860b809656a4ce63e1ff86ef5995f65176c8fd62c855cd7881b6caf4d565b9" {
+		t.Error(got)
+	}
+}

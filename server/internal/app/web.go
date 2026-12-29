@@ -23,7 +23,15 @@ func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, a.Snapshot(), nil)
+		s := a.Snapshot()
+		who := a.accessState(r)
+		if who.Level < levelConfig {
+			s.Config = s.Config.forViewer()
+		}
+		reply(w, struct {
+			State
+			Access accessState `json:"access"`
+		}{s, who}, nil)
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		stats, lines := a.log.snapshot()
@@ -72,12 +80,14 @@ func (a *App) Handler() http.Handler {
 		v, err := a.ReadSettings(r.Context(), address)
 		reply(w, v, err)
 	})
-	return guard(mux)
+	a.accessRoutes(mux)
+	return a.guard(mux)
 }
 
 // guard verhindert, dass fremde Webseiten im Browser Aktionen ausloesen:
 // Aendernde Aufrufe brauchen einen Kopf, den nur die eigene Seite setzen kann.
-func guard(next http.Handler) http.Handler {
+// Danach prueft er das noetige Recht.
+func (a *App) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'")
@@ -87,6 +97,12 @@ func guard(next http.Handler) http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-BMS") != "1" {
 			http.Error(w, "Kopfzeile X-BMS fehlt", http.StatusForbidden)
+			return
+		}
+		if need := needs(r); need > levelNone && a.access.level(r) < need {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "Bitte anmelden"})
 			return
 		}
 		next.ServeHTTP(w, r)

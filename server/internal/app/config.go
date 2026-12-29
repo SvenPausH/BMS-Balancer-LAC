@@ -19,6 +19,7 @@ import (
 // Config sind die gespeicherten Einstellungen des Programms.
 type Config struct {
 	Gateway      string        `json:"gateway"`       // IP-Adresse oder Name des ESP32
+	GatewayKey   string        `json:"gateway_key"`   // Schluessel fuer die Datenports des ESP32
 	Driver       string        `json:"driver"`        // Treiber-Kennung, leer = noch nicht gesucht
 	Addresses    []int         `json:"addresses"`     // abzufragende BMS-Adressen
 	Balancers    []BalancerRef `json:"balancers"`     // Neey-Balancer
@@ -28,6 +29,7 @@ type Config struct {
 	RS485TimeoMS int           `json:"rs485_timeout"` // Wartezeit auf eine Antwort in ms
 	Influx       InfluxConfig  `json:"influx"`
 	MQTT         MQTTConfig    `json:"mqtt"`
+	Access       AccessConfig  `json:"access"`
 }
 
 // InfluxConfig beschreibt die Datenbank. Welche Felder gelten, haengt von der
@@ -74,11 +76,18 @@ const secretMask = "********"
 
 // masked liefert die Konfiguration ohne Passwoerter.
 func (c Config) masked() Config {
-	for _, s := range []*string{&c.Influx.Password, &c.Influx.Token, &c.MQTT.Password} {
+	c.Access = AccessConfig{}
+	for _, s := range []*string{&c.GatewayKey, &c.Influx.Password, &c.Influx.Token, &c.MQTT.Password} {
 		if *s != "" {
 			*s = secretMask
 		}
 	}
+	return c
+}
+
+// forViewer laesst alles weg, was nur zum Konfigurieren noetig ist.
+func (c Config) forViewer() Config {
+	c.GatewayKey, c.Influx, c.MQTT = "", InfluxConfig{}, MQTTConfig{}
 	return c
 }
 
@@ -94,6 +103,7 @@ func (c *Config) unmask(old Config) error {
 		same  bool
 		name  string
 	}{
+		{&c.GatewayKey, old.GatewayKey, c.Gateway == old.Gateway, "Gateway: den Schlüssel"},
 		{&c.Influx.Password, old.Influx.Password, sameInflux, "InfluxDB: das Passwort"},
 		{&c.Influx.Token, old.Influx.Token, sameInflux, "InfluxDB: das Token"},
 		{&c.MQTT.Password, old.MQTT.Password, sameMQTT, "MQTT: das Passwort"},
@@ -169,6 +179,9 @@ func (c *Config) validate() error {
 	if c.Gateway != "" && net.ParseIP(c.Gateway) == nil && !hostPattern.MatchString(c.Gateway) {
 		return errors.New("Gateway: bitte nur die IP-Adresse oder den Namen eintragen, ohne http:// und Port")
 	}
+	if n := len(c.GatewayKey); n > 0 && (n < 12 || n > 64) {
+		return errors.New("Gateway: der Schlüssel braucht 12 bis 64 Zeichen")
+	}
 	if c.Driver != "" && bms.ByID(c.Driver) == nil {
 		return fmt.Errorf("BMS-Protokoll %q ist unbekannt", c.Driver)
 	}
@@ -204,7 +217,7 @@ func (c *Config) validate() error {
 
 // normalize ergaenzt ein fehlendes http:// und entfernt Leerzeichen.
 func (c *Config) normalize() {
-	for _, s := range []*string{&c.Influx.URL, &c.Influx.Database, &c.Influx.Org, &c.Influx.User, &c.Influx.Token,
+	for _, s := range []*string{&c.Gateway, &c.GatewayKey, &c.Influx.URL, &c.Influx.Database, &c.Influx.Org, &c.Influx.User, &c.Influx.Token,
 		&c.MQTT.Host, &c.MQTT.User, &c.MQTT.Topic} {
 		*s = strings.TrimSpace(*s)
 	}

@@ -121,8 +121,8 @@ Ordners, aus dem du startest.
 
 **Mit Docker** (läuft nach einem Neustart des Rechners von selbst wieder): im Hauptordner `docker compose up -d --build`.
 
-Die Oberfläche läuft auf Port 8080. Sie hat noch kein Passwort und gehört deshalb
-nur ins Heimnetz, nicht ins Internet.
+Die Oberfläche läuft auf Port 8080. Sie ist nicht verschlüsselt und gehört nur ins
+Heimnetz, nicht ins Internet. Passwörter dafür: siehe „Passwortschutz“.
 
 ## 3. Einrichten
 
@@ -196,6 +196,35 @@ eingestellt, braucht es TLS, Port 8883, einen beliebigen Benutzernamen, das dort
 gesetzte Passwort und den Haken für selbst signierte Zertifikate
 ([Quelle](https://community.victronenergy.com/t/cerbo-mqtt-webui-network-security-profile-configuration/34112)).
 
+## 5. Passwortschutz
+
+Ohne Einstellung ist alles offen. Der Schutz hat zwei unabhängige Teile.
+
+**Oberfläche** („Einrichten“, Punkt 7): Ansehen und Konfigurieren lassen sich einzeln
+mit einem Passwort schützen, auch mit verschiedenen. Das Passwort zum Konfigurieren
+erlaubt auch das Ansehen. Ist nur das Ansehen geschützt, darf jeder Angemeldete auch
+konfigurieren. Gespeichert werden nur Prüfwerte (PBKDF2). Passwort vergessen: das
+Programm beenden, einmal mit `-reset-password` starten (und demselben `-data`, falls
+verwendet), danach normal starten. Mit Docker im Hauptordner:
+
+```
+docker compose run --rm bms-balancer -reset-password
+docker compose restart
+```
+
+**ESP32** (Firmware ab 0.1.4): Ohne Schlüssel kann jeder im Heimnetz an der Oberfläche
+vorbei über die Ports 2485 und 2486 mit BMS und Balancern reden. So wird er
+eingerichtet:
+
+1. Auf der Webseite des Gateways unter „Einstellungen und Update“ einen Schlüssel mit
+   12 bis 64 Zeichen eintragen. Das Standardpasswort dieser Seite muss dabei durch ein
+   eigenes ersetzt werden.
+2. Denselben Schlüssel im Go-Programm unter „Einrichten“, Punkt 1 eintragen.
+
+Der Schlüssel geht nur beim Eintragen durchs Netz, bei der Anmeldung nicht. Die Daten
+danach sind nicht verschlüsselt. Das schützt gegen fremde Zugriffe, nicht gegen
+jemanden, der den Netzwerkverkehr selbst verändern kann.
+
 ## Gobel-Software über das Gateway
 
 Die Gobel-Software läuft nur unter Windows. Bis das Go-Programm das Einstellen selbst
@@ -211,8 +240,8 @@ Eigene Linux-Werkzeuge kommen so an den Bus:
 socat pty,link=/tmp/bms,raw tcp:IP-DES-ESP32:2485
 ```
 
-Der Port hat kein Passwort. Wer im selben Netz ist, kann darüber mit dem BMS reden
-und es auch verstellen.
+Das geht nur ohne Schlüssel im ESP32. Dann kann allerdings jeder im selben Netz über
+den Port mit dem BMS reden und es auch verstellen.
 
 ## Protokoll
 

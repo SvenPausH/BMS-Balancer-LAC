@@ -4,7 +4,10 @@ package gateway
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,13 +27,57 @@ const (
 
 const dialTimeout = 4 * time.Second
 
-func dial(ctx context.Context, host string, port int) (net.Conn, error) {
+func dial(ctx context.Context, host string, port int, key string) (net.Conn, error) {
 	d := net.Dialer{Timeout: dialTimeout, KeepAlive: 10 * time.Second}
 	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return nil, fmt.Errorf("Gateway nicht erreichbar: %w", err)
 	}
+	if key != "" {
+		if err := authenticate(c, port, key); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
 	return c, nil
+}
+
+var errKeyNeeded = errors.New("ESP32 verlangt einen Schlüssel. Bitte unter Einrichten eintragen")
+
+// KeyProof ist die Antwort auf die Zufallszahl des Gateways. Der Schluessel
+// selbst geht nie durchs Netz.
+func KeyProof(key, nonce string, port int) string {
+	m := hmac.New(sha256.New, []byte(key))
+	fmt.Fprintf(m, "%s:%d", nonce, port)
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func authenticate(c net.Conn, port int, key string) error {
+	c.SetDeadline(time.Now().Add(dialTimeout))
+	defer c.SetDeadline(time.Time{})
+	line := func() string {
+		// Byteweise, damit nichts von den Daten danach verloren geht.
+		var out []byte
+		b := make([]byte, 1)
+		for len(out) < 100 {
+			if _, err := c.Read(b); err != nil || b[0] == '\n' {
+				break
+			}
+			out = append(out, b[0])
+		}
+		return string(out)
+	}
+	nonce, ok := strings.CutPrefix(line(), "AUTH ")
+	if !ok {
+		return errors.New("ESP32 fragt nicht nach dem Schlüssel. Er ist dort nicht eingetragen oder die Firmware ist älter als 0.1.4")
+	}
+	if _, err := io.WriteString(c, "AUTH "+KeyProof(key, nonce, port)+"\n"); err != nil {
+		return fmt.Errorf("Anmeldung am ESP32: %w", err)
+	}
+	if line() != "OK" {
+		return errors.New("ESP32 lehnt den Schlüssel ab")
+	}
+	return nil
 }
 
 // ErrTimeout meldet, dass ein Geraet nicht geantwortet hat.
@@ -51,6 +98,7 @@ type Exchange struct {
 // nach Fehlern neu aufgebaut.
 type RS485 struct {
 	Host    string
+	Key     string // leer: Gateway ohne Schutz
 	Port    int
 	Timeout time.Duration
 	Trace   func(Exchange) // erhaelt jeden Versuch, darf nil sein
@@ -151,7 +199,7 @@ func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) 
 		return nil, errEnded
 	}
 	if r.conn == nil {
-		c, err := dial(ctx, r.Host, r.Port)
+		c, err := dial(ctx, r.Host, r.Port, r.Key)
 		if err != nil {
 			return nil, err
 		}
@@ -221,6 +269,10 @@ func (r *RS485) exchange(e *Exchange, extract func([]byte) []byte) ([]byte, erro
 		}
 	}
 
+	if bytes.HasPrefix(e.Discarded, []byte("AUTH ")) {
+		r.drop()
+		return nil, errKeyNeeded
+	}
 	r.conn.SetWriteDeadline(time.Now().Add(dialTimeout))
 	if _, err := r.conn.Write(e.Request); err != nil {
 		return nil, r.lost(err)
@@ -230,6 +282,10 @@ func (r *RS485) exchange(e *Exchange, extract func([]byte) []byte) ([]byte, erro
 		n, err := r.conn.Read(chunk)
 		buf = append(buf, chunk[:n]...)
 		e.Received = buf
+		if bytes.HasPrefix(buf, []byte("AUTH ")) {
+			r.drop()
+			return nil, errKeyNeeded
+		}
 		if frame := extract(buf); frame != nil {
 			return frame, nil
 		}
@@ -271,6 +327,7 @@ type Device struct {
 // Geraet verbunden, deshalb laufen alle Aufrufe nacheinander.
 type BLE struct {
 	Host string
+	Key  string
 	Port int
 
 	mu    sync.Mutex
@@ -300,7 +357,7 @@ func (b *BLE) send(ctx context.Context, line string) error {
 		return errEnded
 	}
 	if b.conn == nil {
-		c, err := dial(ctx, b.Host, b.Port)
+		c, err := dial(ctx, b.Host, b.Port, b.Key)
 		if err != nil {
 			return err
 		}
@@ -331,6 +388,10 @@ func (b *BLE) receive(timeout time.Duration, handle func(word, rest string) (boo
 			return errors.New("Gateway hat die Verbindung beendet (Bluetooth von einem anderen Programm belegt?)")
 		}
 		word, rest, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		if word == "AUTH" {
+			b.drop()
+			return errKeyNeeded
+		}
 		if done, err := handle(word, rest); done || err != nil {
 			return err
 		}

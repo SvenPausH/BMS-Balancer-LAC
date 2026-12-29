@@ -79,7 +79,8 @@ type App struct {
 	influxState OutputState
 	mqttState   OutputState
 
-	log *journal
+	access access
+	log    *journal
 
 	overhearer  bms.Overhearer
 	nextPoll    time.Time // nur von pollBMS benutzt, wie die beiden folgenden
@@ -97,6 +98,7 @@ func New(path string, rs485Port, blePort int) (*App, error) {
 	}
 	a := &App{path: path, rs485Port: rs485Port, blePort: blePort,
 		log: newJournal(filepath.Join(filepath.Dir(path), "protokoll.txt"))}
+	a.access = access{cfg: cfg.Access, sessions: map[[32]byte]session{}, failures: map[string]failure{}}
 	a.apply(cfg)
 	return a, nil
 }
@@ -117,11 +119,11 @@ func (a *App) apply(cfg Config) {
 	if cfg.Gateway != a.cfg.Gateway {
 		a.gwInfo, a.gwErr = nil, ""
 	}
-	a.rs485 = &gateway.RS485{Host: cfg.Gateway, Port: a.rs485Port, Timeout: time.Duration(cfg.RS485TimeoMS) * time.Millisecond, Trace: a.trace}
+	a.rs485 = &gateway.RS485{Host: cfg.Gateway, Key: cfg.GatewayKey, Port: a.rs485Port, Timeout: time.Duration(cfg.RS485TimeoMS) * time.Millisecond, Trace: a.trace}
 	if cfg.Driver == (bms.RN{}).ID() {
 		a.rs485.Gap = bms.RNGap(cfg.Addresses)
 	}
-	a.ble = &gateway.BLE{Host: cfg.Gateway, Port: a.blePort}
+	a.ble = &gateway.BLE{Host: cfg.Gateway, Key: cfg.GatewayKey, Port: a.blePort}
 	a.cfg = cfg
 	a.packs = map[int]PackState{}
 	a.bmsErrors = map[string]string{}
@@ -185,6 +187,7 @@ func (a *App) SetConfig(cfg Config) error {
 	defer a.mu.Unlock()
 	cfg.normalize()
 	cfg.defaults()
+	cfg.Access = a.cfg.Access // aendert nur SetAccess
 	if err := cfg.unmask(a.cfg); err != nil {
 		return err
 	}

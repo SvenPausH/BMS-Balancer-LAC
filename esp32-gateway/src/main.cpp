@@ -6,6 +6,10 @@
 //   TCP 2485  RS485 transparent (immer nur ein Client gleichzeitig)
 //   TCP 2486  Bluetooth, einfaches Zeilenprotokoll (siehe bleHandleLine)
 //   HTTP 80   Statusseite, Einstellungen, Firmware-Update
+//
+// Ist ein Schluessel eingestellt, beginnt jede Verbindung zu 2485 und 2486 mit
+//   ESP32: AUTH <zufallszahl>      Client: AUTH <hmac>      ESP32: OK
+// hmac = HMAC-SHA256(schluessel, "<zufallszahl>:<port>") als Hex.
 
 #include <Arduino.h>
 #include <ESPmDNS.h>
@@ -16,8 +20,9 @@
 #include <WiFi.h>
 #include <esp_task_wdt.h>
 #include <lwip/sockets.h>
+#include <mbedtls/md.h>
 
-static const char *FW_VERSION = "0.1.3";
+static const char *FW_VERSION = "0.1.4";
 static const uint16_t PORT_RS485 = 2485;
 static const uint16_t PORT_BLE = 2486;
 static const char *DEFAULT_PASSWORD = "bmsgateway";
@@ -29,7 +34,7 @@ static const uint8_t BUTTON_PIN = 0;
 // ---------------------------------------------------------------- Einstellungen
 
 struct Settings {
-  String ssid, wifiPass, host, devPass;
+  String ssid, wifiPass, host, devPass, key;
   uint8_t rxPin, txPin;
   uint32_t baud;
 } cfg;
@@ -42,6 +47,7 @@ static void loadSettings() {
   cfg.wifiPass = prefs.getString("wpass", "");
   cfg.host = prefs.getString("host", "bms-gateway");
   cfg.devPass = prefs.getString("dpass", DEFAULT_PASSWORD);
+  cfg.key = prefs.getString("key", "");
   // Gleiche Pins wie die erste serielle Schnittstelle der BSC-Firmware.
   cfg.rxPin = prefs.getUChar("rx", 16);
   cfg.txPin = prefs.getUChar("tx", 17);
@@ -53,6 +59,7 @@ static void saveSettings() {
   prefs.putString("wpass", cfg.wifiPass);
   prefs.putString("host", cfg.host);
   prefs.putString("dpass", cfg.devPass);
+  prefs.putString("key", cfg.key);
   prefs.putUChar("rx", cfg.rxPin);
   prefs.putUChar("tx", cfg.txPin);
   prefs.putUInt("baud", cfg.baud);
@@ -81,6 +88,48 @@ static void enableKeepalive(WiFiClient &client) {
   setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 }
 
+// ------------------------------------------------------------------- Schluessel
+
+static String toHex(const uint8_t *data, size_t len) {
+  static const char *digits = "0123456789abcdef";
+  String out;
+  out.reserve(len * 2);
+  for (size_t i = 0; i < len; i++) {
+    out += digits[data[i] >> 4];
+    out += digits[data[i] & 15];
+  }
+  return out;
+}
+
+// Prueft einen neuen Client. Der Schluessel selbst geht nie durchs Netz.
+static bool clientAllowed(WiFiClient &client, uint16_t port) {
+  if (!cfg.key.length()) return true;
+  uint8_t random[16], mac[32];
+  esp_fill_random(random, sizeof(random));
+  String nonce = toHex(random, sizeof(random));
+  client.print("AUTH " + nonce + "\n");
+  String line;
+  for (uint32_t start = millis(); millis() - start < 1500 && line.length() < 80;) {
+    if (!client.available()) {
+      if (!client.connected()) return false;
+      delay(2);
+      continue;
+    }
+    char c = client.read();
+    if (c == '\n') break;
+    line += c;
+  }
+  String message = nonce + ":" + String(port);
+  if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)cfg.key.c_str(),
+                      cfg.key.length(), (const uint8_t *)message.c_str(), message.length(), mac) != 0)
+    return false;
+  String want = "AUTH " + toHex(mac, sizeof(mac));
+  uint8_t diff = line.length() != want.length();
+  for (unsigned int i = 0; i < want.length() && i < line.length(); i++) diff |= line[i] ^ want[i];
+  client.print(diff ? "DENIED\n" : "OK\n");
+  return diff == 0;
+}
+
 // ----------------------------------------------------------------------- RS485
 
 static HardwareSerial &rs485 = Serial2;
@@ -93,6 +142,8 @@ static void rs485Loop() {
     WiFiClient incoming = rs485Server.available();
     if (rs485Client && rs485Client.connected()) {
       incoming.stop();  // belegt: am Bus darf nur einer fragen
+    } else if (!clientAllowed(incoming, PORT_RS485)) {
+      incoming.stop();
     } else {
       rs485Client.stop();
       rs485Client = incoming;
@@ -296,6 +347,8 @@ static void bleTask(void *) {
       WiFiClient incoming = bleServer.available();
       if (bleTcp && bleTcp.connected()) {
         incoming.stop();
+      } else if (!clientAllowed(incoming, PORT_BLE)) {
+        incoming.stop();
       } else {
         bleTcp.stop();
         bleTcp = incoming;
@@ -443,6 +496,7 @@ static void pageStatus() {
   row("RS485-Anschluss", "RX GPIO" + String(cfg.rxPin) + ", TX GPIO" + String(cfg.txPin) + ", " +
                    String(cfg.baud) + " Baud");
   row("RS485 Bytes", "gesendet " + String(rs485Tx) + ", empfangen " + String(rs485Rx));
+  row("Datenports", cfg.key.length() ? "mit Schl&uuml;ssel gesch&uuml;tzt" : "offen f&uuml;r alle im Netz");
   h += "</table><p>Ein Balancer wird nur kurz zum Lesen verbunden. Die Seite aktualisiert sich "
        "alle 5 Sekunden.<p><a href=/setup>Einstellungen und Update</a>";
   web.sendHeader("Refresh", "5");
@@ -464,6 +518,11 @@ static void pageSetup() {
   field("RS485 Baud", "baud", String(cfg.baud), "type=number");
   field("Neues Passwort f&uuml;r diese Seite (leer = unver&auml;ndert)", "dpass", "",
         "type=password maxlength=40");
+  field(cfg.key.length() ? "Schl&uuml;ssel f&uuml;r das Go-Programm (leer = unver&auml;ndert)"
+                         : "Schl&uuml;ssel f&uuml;r das Go-Programm (leer = Datenports offen)",
+        "key", "", "type=password autocomplete=new-password minlength=12 maxlength=64");
+  if (cfg.key.length())
+    h += "<label><input type=checkbox name=nokey value=1 style='width:auto'> Schl&uuml;ssel l&ouml;schen, Datenports &ouml;ffnen</label>";
   h += "<button>Speichern und neu starten</button></form><h2>Firmware-Update</h2>"
        "<form method=post action=/update enctype=multipart/form-data>"
        "<input type=file name=fw accept=.bin required><button>Hochladen</button></form>";
@@ -482,6 +541,15 @@ static void actionSave() {
     return finish(400, "Diese Pins sind nicht nutzbar. Nichts gespeichert.");
   if (baud < 1200 || baud > 115200) return finish(400, "Baudrate ung&uuml;ltig. Nichts gespeichert.");
   if (!web.arg("ssid").length()) return finish(400, "WLAN-Name fehlt. Nichts gespeichert.");
+  String key = web.arg("key"), devPass = web.arg("dpass").length() ? web.arg("dpass") : cfg.devPass;
+  key.trim();
+  if (key.length() && (key.length() < 12 || key.length() > 64))
+    return finish(400, "Der Schl&uuml;ssel braucht 12 bis 64 Zeichen. Nichts gespeichert.");
+  // Mit dem bekannten Standardpasswort koennte jeder den Schluessel aendern.
+  if (key.length() && devPass == DEFAULT_PASSWORD)
+    return finish(400, "Bitte zuerst oder gleichzeitig ein eigenes Passwort f&uuml;r diese Seite setzen. Nichts gespeichert.");
+  if (web.hasArg("nokey")) cfg.key = "";
+  else if (key.length()) cfg.key = key;
   if (web.arg("ssid") != cfg.ssid || web.arg("wpass").length()) cfg.wifiPass = web.arg("wpass");
   cfg.ssid = web.arg("ssid");
   if (web.arg("host").length()) cfg.host = web.arg("host");

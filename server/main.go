@@ -19,13 +19,21 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.2.1"
+var version = "0.3.0"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
 	data := flag.String("data", "data", "Ordner für die Einstellungen")
 	demo := flag.Int("demo", 0, "ohne Hardware ausprobieren: Anzahl simulierter Akkus (1 bis 16)")
+	reset := flag.Bool("reset-password", false, "vergessene Passwörter der Oberfläche löschen und beenden")
 	flag.Parse()
+	if *reset {
+		if err := app.ResetAccess(filepath.Join(*data, "config.json")); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("Passwörter der Oberfläche gelöscht. Das Programm jetzt neu starten.")
+		return
+	}
 	if err := run(*listen, *data, *demo); err != nil {
 		log.Fatal(err)
 	}

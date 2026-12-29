@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"net"
@@ -14,12 +15,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"bmsbalancer/internal/gateway"
 )
 
 // Gateway ist ein simulierter ESP32.
 type Gateway struct {
 	RS485Port, BLEPort int
 	Packs              int
+	Key                string       // Schluessel wie in der Firmware ab 0.1.4, leer = offen
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
 	Noisy              atomic.Bool  // Akkus reden wie am echten Bus dazwischen
@@ -80,8 +84,42 @@ func (g *Gateway) accept(l net.Listener, serve func(net.Conn)) {
 		go func() {
 			defer busy.Unlock()
 			defer c.Close()
-			serve(c)
+			if g.allowed(c, l.Addr().(*net.TCPAddr).Port) {
+				serve(c)
+			}
 		}()
+	}
+}
+
+func (g *Gateway) allowed(c net.Conn, port int) bool {
+	g.mu.Lock()
+	key := g.Key
+	g.mu.Unlock()
+	if key == "" {
+		return true
+	}
+	nonce := fmt.Sprintf("%032x", rand.Uint64())
+	fmt.Fprintf(c, "AUTH %s\n", nonce)
+	want := "AUTH " + gateway.KeyProof(key, nonce, port) + "\n"
+	got := make([]byte, len(want))
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	io.ReadFull(c, got)
+	c.SetReadDeadline(time.Time{})
+	if string(got) != want {
+		fmt.Fprint(c, "DENIED\n")
+		return false
+	}
+	fmt.Fprint(c, "OK\n")
+	return true
+}
+
+// SetKey verlangt ab der naechsten Verbindung diesen Schluessel.
+func (g *Gateway) SetKey(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.Key = key
+	for _, c := range g.conns {
+		c.Close()
 	}
 }
 
