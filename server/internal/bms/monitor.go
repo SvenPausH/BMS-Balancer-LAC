@@ -6,7 +6,7 @@ import "fmt"
 type Message struct {
 	Text    string // Beschreibung, bei Unlesbarem leer
 	Raw     []byte
-	Routine bool // staendiger Verkehr der Akkus untereinander (E0, B0, B1)
+	Routine bool // staendiger Verkehr der Akkus untereinander (E0, B0, B1, C2/0A)
 	Write   bool // Schreibbefehl
 }
 
@@ -51,9 +51,11 @@ func rnMessage(f []byte) Message {
 	if code < 0xA0 && len(f) >= 15 {
 		code = f[8] // Antwort: Befehl steht in den Daten
 	}
+	// Etwa jede Minute liest der Hauptakku auch die Seriennummer der anderen.
+	serial := code == 0xC2 && len(f) >= 15 && f[9] == 0x0A
 	switch code {
-	case 0xE0, 0xB0, 0xB1:
-		m.Routine = true
+	case 0xE0, 0xB0, 0xB1, 0xC2:
+		m.Routine = code != 0xC2 || serial
 	case 0xA2, 0xA8, 0xC1, 0xC3, 0xC9, 0xD1:
 		if m.Write = f[5] == code; m.Write {
 			m.Text = "SCHREIBBEFEHL " + m.Text
