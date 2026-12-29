@@ -122,7 +122,7 @@ func TestRNIgnoresForeignTraffic(t *testing.T) {
 		t.Error("Antwort eines anderen Akkus oder Befehls angenommen")
 	}
 	messages, garbled := DescribeTraffic(append([]byte{1, 2, 3}, buf...))
-	if len(messages) != 3 || messages[1] != "Anfrage E0 Adresse 2" || messages[2] != "Antwort 00 Adresse 1" || garbled != 3 {
+	if len(messages) != 3 || messages[1] != "Anfrage E0/01 Adresse 2" || messages[2] != "Antwort B0/00 Adresse 1" || garbled != 3 {
 		t.Error(messages, garbled)
 	}
 	refused := []byte{0x37, 0x45, 0x11, 1, 0x46, 0x04, 0, 0}
@@ -130,6 +130,34 @@ func TestRNIgnoresForeignTraffic(t *testing.T) {
 	refused = append(refused, byte(sum>>8), byte(sum), 0x0D)
 	if !bytes.Equal(rnAnswer(refused, 1, 0xC0, 3), refused) {
 		t.Error("Fehlerantwort des BMS nicht erkannt")
+	}
+}
+
+// Mitschnitt vom Bus zweier RN150: Der Hauptakku sucht weitere Akkus (E0/02)
+// und fragt Akku 2 ab.
+func TestOverhearRealTraffic(t *testing.T) {
+	stream := unhex("37 45 11 0D 46 E0 C0 04 E0 02 C5 5C FB F5 0D" + "37 45 11 02 46 B0 00 00 FE F7 0D" +
+		"37 45 11 02 46 00 F0 4D B0 00 C5 5C 01 02 00 00 00 00 CB 0E 27 2E 05 6D 1A 6D 60 01 D9 23 5F 00 02 10 0C A3 0C A9 0C A7 0C A9 0C AB 0C AC 0C A9 0C AA 0C A4 0C A6 0C A9 0C A9 0C AD 0C AB 0C AC 0C B1 04 0B 51 0B 53 0B 51 0B 55 01 0B 57 01 0B 73 65 EA 8A E5 E8 30 0D" +
+		"37 45 11 02 46 B1 00 00 FE F6 0D")
+	// Die Antwort auf B1 stammt aus dem Beispiel der Beschreibung, fuer Akku 2.
+	warning := bytes.Clone(rnWarningExample)
+	warning[3], warning[13] = 2, 2
+	sum := rnChecksum(warning[2 : len(warning)-3])
+	warning[len(warning)-3], warning[len(warning)-2] = byte(sum>>8), byte(sum)
+	stream = append(stream, warning...)
+
+	var o Overhearer
+	var got []Pack
+	for i := 0; i < len(stream); i += 7 {
+		got = append(got, o.Feed(stream[i:min(i+7, len(stream))])...)
+	}
+	if len(got) != 1 || got[0].Address != 2 || got[0].Voltage != 51.982 || got[0].SOC != 35 || got[0].Cycles != 473 ||
+		got[0].Cells[15] != 3.249 || !*got[0].ChargeMOS {
+		t.Fatalf("%+v", got)
+	}
+	counts, garbled := o.Summary()
+	if garbled != 0 || len(counts) != 5 || counts["Anfrage E0/02 Adresse 13"] != 1 || counts["Antwort B0/00 Adresse 2"] != 1 {
+		t.Error(counts, garbled)
 	}
 }
 

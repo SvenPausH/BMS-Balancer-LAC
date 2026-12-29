@@ -22,7 +22,7 @@ type Gateway struct {
 	Packs              int
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
-	Noisy              bool         // Akkus reden wie am echten Bus dazwischen
+	Noisy              atomic.Bool  // Akkus reden wie am echten Bus dazwischen
 	listeners          []net.Listener
 	mu                 sync.Mutex
 	conns              []net.Conn
@@ -91,6 +91,12 @@ func cellVoltage(pack, cell int) float64 {
 
 func (g *Gateway) serveRS485(c net.Conn) {
 	r := bufio.NewReader(c)
+	var bus sync.Mutex // immer nur einer sendet
+	if g.Noisy.Load() && g.Packs > 1 {
+		stop := make(chan struct{})
+		defer close(stop)
+		go g.master(c, &bus, stop)
+	}
 	for count := 1; ; {
 		b, err := r.ReadByte()
 		if err != nil {
@@ -117,10 +123,12 @@ func (g *Gateway) serveRS485(c net.Conn) {
 		}
 		time.Sleep(30 * time.Millisecond)
 		count++
-		if g.Noisy && count%3 == 0 {
+		bus.Lock()
+		if g.Noisy.Load() && count%3 == 0 {
 			// Anfrage eines Akkus an einen anderen: Anzahl paralleler Akkus.
 			c.Write(rnResponse(2, 0xE0, []byte{0xE0, 0x01, 0xC5, 0x5C}))
 			if count%2 == 0 {
+				bus.Unlock()
 				continue // Zusammenstoss, unsere Anfrage geht verloren
 			}
 		}
@@ -129,6 +137,26 @@ func (g *Gateway) serveRS485(c net.Conn) {
 		c.Write(resp[:len(resp)/2])
 		time.Sleep(5 * time.Millisecond)
 		c.Write(resp[len(resp)/2:])
+		bus.Unlock()
+	}
+}
+
+// master fragt wie der Hauptakku der RN150 den zweiten Akku ab.
+func (g *Gateway) master(c net.Conn, bus *sync.Mutex, stop chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		case <-time.After(2 * time.Second):
+		}
+		addr := byte(g.First + 1)
+		bus.Lock()
+		for _, cid2 := range []byte{0xB0, 0xB1} {
+			info, _ := g.answer(int(addr), cid2, 0)
+			c.Write(rnResponse(addr, cid2, nil)) // Anfrage: Befehl statt Rueckgabewert
+			c.Write(rnResponse(addr, 0, info))
+		}
+		bus.Unlock()
 	}
 }
 

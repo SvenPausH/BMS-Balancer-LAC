@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,7 +20,8 @@ import (
 // PackState ist der letzte Stand eines Akkus.
 type PackState struct {
 	bms.Pack
-	Updated time.Time `json:"updated"`
+	Updated   time.Time `json:"updated"`
+	Overheard bool      `json:"overheard"` // mitgelesen statt selbst gefragt
 }
 
 // BalancerState ist der letzte Stand eines Balancers.
@@ -72,6 +75,11 @@ type App struct {
 
 	log *journal
 
+	overhearer  bms.Overhearer
+	nextPoll    time.Time // nur von pollBMS benutzt, wie die beiden folgenden
+	pollGen     int
+	nextSummary time.Time
+
 	busMu sync.Mutex // ein ganzer Lesevorgang am RS485
 }
 
@@ -118,6 +126,41 @@ func (a *App) trace(e gateway.Exchange) {
 	searching := strings.HasPrefix(a.busy, "BMS-Suche")
 	a.mu.Unlock()
 	a.log.exchange(e, searching)
+	a.overhear(e.Discarded)
+	other := e.Received
+	if i := bytes.Index(other, e.Answer); e.Answer != nil && i >= 0 {
+		a.overhear(other[:i])
+		other = other[i+len(e.Answer):]
+	}
+	a.overhear(other)
+}
+
+// overhear uebernimmt Messwerte, die ein Akku einem anderen geschickt hat.
+func (a *App) overhear(b []byte) {
+	packs := a.overhearer.Feed(b)
+	if len(packs) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cfg.Driver != (bms.RN{}).ID() {
+		return
+	}
+	for _, p := range packs {
+		if slices.Contains(a.cfg.Addresses, p.Address) {
+			a.packs[p.Address] = PackState{Pack: p, Updated: time.Now(), Overheard: true}
+			delete(a.bmsErrors, fmt.Sprint(p.Address))
+		}
+	}
+}
+
+// overheardFresh meldet, ob der Akku gerade erst mitgelesen wurde und eine
+// eigene Frage nur unnoetig Verkehr machen wuerde.
+func (a *App) overheardFresh(address, seconds int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p, ok := a.packs[address]
+	return ok && p.Overheard && time.Since(p.Updated) < time.Duration(max(15, 2*seconds))*time.Second
 }
 
 // SetConfig prueft, speichert und uebernimmt eine neue Konfiguration.
@@ -201,8 +244,19 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 	if cfg.Gateway == "" || driver == nil || paused {
 		return time.Second
 	}
-	started := time.Now()
+	if now := time.Now(); now.After(a.nextSummary) {
+		a.log.traffic(a.overhearer.Summary())
+		a.nextSummary = now.Add(time.Minute)
+	}
+	if gen == a.pollGen && time.Now().Before(a.nextPoll) {
+		bus.Listen(ctx, 250*time.Millisecond, a.overhear)
+		return 0
+	}
+	a.pollGen, a.nextPoll = gen, time.Now().Add(time.Duration(cfg.BMSSeconds)*time.Second)
 	for _, address := range cfg.Addresses {
+		if a.overheardFresh(address, cfg.BMSSeconds) {
+			continue
+		}
 		packs, err := driver.Read(ctx, bus, address)
 		if errors.Is(err, gateway.ErrTimeout) {
 			// Einzelne Aussetzer sind am gemeinsamen Bus normal.
@@ -220,12 +274,12 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 		} else {
 			delete(a.bmsErrors, key)
 			for _, p := range packs {
-				a.packs[p.Address] = PackState{p, time.Now()}
+				a.packs[p.Address] = PackState{Pack: p, Updated: time.Now()}
 			}
 		}
 		a.mu.Unlock()
 	}
-	return max(time.Duration(cfg.BMSSeconds)*time.Second-time.Since(started), 200*time.Millisecond)
+	return 0
 }
 
 func (a *App) pollNeey(ctx context.Context) time.Duration {
@@ -296,9 +350,10 @@ func (a *App) checkGateway(ctx context.Context, ble *gateway.BLE, gen int) bool 
 		a.gwErr = err.Error()
 		return false
 	}
-	if a.gwErr != "" || a.gwInfo == nil {
-		a.log.note(true, "ESP32 verbunden: Firmware %s, läuft seit %s s, WLAN %s dBm, freier Speicher %s (Minimum %s), Reset-Grund %s",
-			info["fw"], info["uptime"], info["rssi"], info["heap"], info["minheap"], info["reset"])
+	if restarted(a.gwInfo, info) {
+		a.log.note(true, "ESP32 wurde neu gestartet: %s", describeGateway(info))
+	} else if a.gwErr != "" || a.gwInfo == nil {
+		a.log.note(true, "ESP32 verbunden: %s", describeGateway(info))
 	}
 	a.gwInfo, a.gwErr = info, ""
 	return true

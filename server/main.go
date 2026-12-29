@@ -19,7 +19,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.1.4"
+var version = "0.1.5"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -39,7 +39,7 @@ func run(listen, data string, demo int) error {
 			return err
 		}
 		defer g.Close()
-		g.Noisy = true
+		g.Noisy.Store(true)
 		rs485Port, blePort = g.RS485Port, g.BLEPort
 		// Die Demo darf echte Einstellungen nicht anfassen.
 		if data, err = os.MkdirTemp("", "bms-demo"); err != nil {

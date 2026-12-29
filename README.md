@@ -165,11 +165,11 @@ erscheinen zusätzlich auf der Konsole.
 
 ## Zuverlässigkeit
 
-- Mehrere Akkus reden am RS485 auch untereinander. Das Programm erkennt diese
-  Anfragen, überspringt sie und wiederholt die eigene Abfrage, wenn beide
-  zusammenstoßen.
+- Mehrere Akkus reden am RS485 auch untereinander: Der Hauptakku fragt die
+  anderen selbst ab. Das Programm liest diese Antworten mit und fragt nur, was
+  dabei fehlt. Stoßen zwei Abfragen zusammen, wiederholt es die eigene.
 - Hängt die Firmware länger als 90 Sekunden, startet der Watchdog den ESP32 neu.
-  Der Grund des letzten Neustarts steht auf der seriellen Konsole.
+  Der Grund des letzten Neustarts steht als Klartext auf der Seite "Protokoll".
 - Das Gateway verbindet immer nur einen Neey, liest ihn und trennt wieder.
 - Nach 15 Minuten ohne WLAN startet es neu.
 

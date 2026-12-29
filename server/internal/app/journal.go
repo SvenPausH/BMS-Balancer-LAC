@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -109,6 +110,22 @@ func (j *journal) snapshot() (Stats, []string) {
 	return j.stats, append([]string{}, j.recent...)
 }
 
+// traffic fasst den mitgelesenen Verkehr einer Minute zusammen.
+func (j *journal) traffic(counts map[string]int, garbled int) {
+	if len(counts) == 0 && garbled == 0 {
+		return
+	}
+	var parts []string
+	for what, n := range counts {
+		parts = append(parts, fmt.Sprintf("%s: %dx", what, n))
+	}
+	sort.Strings(parts)
+	if garbled > 0 {
+		parts = append(parts, fmt.Sprintf("%d Bytes unlesbar", garbled))
+	}
+	j.note(false, "Mitgelesen in der letzten Minute: %s", strings.Join(parts, ", "))
+}
+
 // exchange wertet einen Versuch am RS485 aus. searching gilt bei der BMS-Suche:
 // dort sind unbeantwortete Adressen normal.
 func (j *journal) exchange(e gateway.Exchange, searching bool) {
@@ -121,7 +138,6 @@ func (j *journal) exchange(e gateway.Exchange, searching bool) {
 			other = append(bytes.Clone(other[:i]), other[i+len(e.Answer):]...)
 		}
 	}
-	other = append(bytes.Clone(e.Discarded), other...)
 	foreign, garbled := bms.DescribeTraffic(other)
 
 	j.mu.Lock()
@@ -160,8 +176,5 @@ func (j *journal) exchange(e gateway.Exchange, searching bool) {
 	}
 	line := fmt.Sprintf("RS485 Versuch %d, %d ms: %s; %s | gesendet % X | empfangen % X",
 		e.Attempt, e.Duration.Milliseconds(), result, strings.Join(what, "; "), e.Request, e.Received)
-	if len(e.Discarded) > 0 {
-		line += fmt.Sprintf(" | davor % X", e.Discarded)
-	}
 	j.note(false, "%s", line)
 }

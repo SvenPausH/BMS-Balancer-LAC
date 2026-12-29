@@ -144,7 +144,7 @@ function packCard(p) {
   const onoff = (v) => v === null ? '–' : v ? 'ein' : 'aus';
   return el('section', {className: 'card'},
     el('div', {className: 'top'}, el('h2', {}, packName(p.address)),
-      el('span', {className: old ? 'bad' : 'muted'}, (old ? 'veraltet, ' : '') + age(p.updated))),
+      el('span', {className: old ? 'bad' : 'muted'}, (old ? 'veraltet, ' : p.overheard ? 'mitgelesen ' : '') + age(p.updated))),
     el('div', {className: old ? 'stale' : ''},
       el('div', {className: 'big'},
         el('div', {}, el('strong', {}, num(p.soc, 0) + ' %'), ' ', el('span', {}, 'Ladestand')),
@@ -326,7 +326,7 @@ function viewLog() {
       row('Nichts empfangen', share(s.silent)),
       row('Fremde Nachrichten', String(s.foreign)),
       row('Anfragen mit unlesbaren Bytes', String(s.garbled))),
-    el('p', {className: 'muted'}, 'Gezählt wird jeder Versuch. Nach einer Störung fragt das Programm noch einmal nach. Fremde Nachrichten sind vermutlich Anfragen der Akkus untereinander.'),
+    el('p', {className: 'muted'}, 'Gezählt wird jeder Versuch. Nach einer Störung fragt das Programm noch einmal nach. Fremde Nachrichten kommen von den Akkus: Der Hauptakku fragt die anderen selbst ab. Diese Werte liest das Programm mit und fragt dann nicht noch einmal.'),
     el('h3', {}, 'Letzte Ereignisse, neueste zuerst'),
     el('div', {className: 'log'}, events.lines.length ? events.lines.slice().reverse().map((l) => el('div', {}, l)) : 'Noch keine.'))];
 }

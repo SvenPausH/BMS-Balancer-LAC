@@ -46,7 +46,7 @@ func TestWholeFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	g.Noisy = true
+	g.Noisy.Store(true)
 	path := filepath.Join(t.TempDir(), "sub", "config.json")
 	a, err := New(path, g.RS485Port, g.BLEPort)
 	if err != nil {
@@ -116,10 +116,16 @@ func TestWholeFlow(t *testing.T) {
 		}
 	}
 
+	// Akku 2 wird vom Hauptakku abgefragt, seine Werte kommen vom Mitlesen.
+	waitFor(t, "Mitlesen", func() bool { return a.Snapshot().Packs[1].Overheard })
+	if s := a.Snapshot(); s.Packs[0].Overheard || s.Packs[1].ChargeMOS == nil || len(s.Packs[1].Cells) != 16 {
+		t.Errorf("mitgelesene Werte falsch: %+v", s.Packs)
+	}
+
 	// Das Protokoll muss Stoerungen samt Rohdaten zum Weitergeben enthalten.
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/log", nil))
-	for _, want := range []string{"fremd: Anfrage E0 Adresse 2", "empfangen 37 45 11 02 46 E0", "BMS-Adresse 9: keine Antwort",
+	for _, want := range []string{"fremd: Anfrage E0/01 Adresse 2", "empfangen 37 45 11 02 46 E0", "BMS-Adresse 9: keine Antwort",
 		"Neey aa:aa:aa:aa:aa:aa: nicht erreichbar", "ESP32 verbunden"} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("im Protokoll fehlt %q", want)

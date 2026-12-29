@@ -123,6 +123,34 @@ func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) 
 	}
 }
 
+// Listen hoert hoechstens d lang nur zu. Ohne bestehende Verbindung wartet es.
+func (r *RS485) Listen(ctx context.Context, d time.Duration, handle func([]byte)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.conn == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+		return
+	}
+	chunk := make([]byte, 1024)
+	r.conn.SetReadDeadline(time.Now().Add(d))
+	for ctx.Err() == nil {
+		n, err := r.conn.Read(chunk)
+		if n > 0 {
+			handle(chunk[:n])
+		}
+		if isTimeout(err) {
+			return
+		}
+		if err != nil {
+			r.drop() // die naechste Abfrage verbindet neu und meldet Fehler
+			return
+		}
+	}
+}
+
 func (r *RS485) exchange(e *Exchange, extract func([]byte) []byte) ([]byte, error) {
 	buf := make([]byte, 0, 1024)
 	chunk := make([]byte, 1024)

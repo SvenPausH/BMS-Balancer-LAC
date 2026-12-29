@@ -92,34 +92,35 @@ func rnExtract(buf []byte) []byte {
 // "Anzahl paralleler Akkus lesen".
 func rnAnswer(buf []byte, address int, cid2, cid3 byte) []byte {
 	for {
-		f := rnExtract(buf)
-		if f == nil {
-			return nil
-		}
-		if rnMatches(f, address, cid2, cid3) {
+		f, _, rest := nextFrame(buf)
+		if f == nil || rnMatches(f, address, cid2, cid3) {
 			return f
 		}
-		i := bytes.Index(buf, f)
-		buf = buf[i+len(f):]
+		buf = rest
 	}
+}
+
+// nextFrame liefert die naechste gueltige Nachricht, die Zahl der Bytes davor
+// und den Rest danach.
+func nextFrame(buf []byte) (f []byte, skipped int, rest []byte) {
+	if f = rnExtract(buf); f == nil {
+		return nil, 0, buf
+	}
+	skipped = bytes.Index(buf, f)
+	return f, skipped, buf[skipped+len(f):]
 }
 
 // DescribeTraffic benennt alle gueltigen RN-Nachrichten in buf und zaehlt die
 // Bytes, die zu keiner gehoeren.
 func DescribeTraffic(buf []byte) (messages []string, garbled int) {
 	for {
-		f := rnExtract(buf)
+		f, skipped, rest := nextFrame(buf)
 		if f == nil {
 			return messages, garbled + len(buf)
 		}
-		i := bytes.Index(buf, f)
-		garbled += i
-		buf = buf[i+len(f):]
-		kind := "Anfrage"
-		if f[5] < 0xA0 {
-			kind = "Antwort"
-		}
-		messages = append(messages, fmt.Sprintf("%s %02X Adresse %d", kind, f[5], f[3]))
+		garbled += skipped
+		messages = append(messages, describe(f))
+		buf = rest
 	}
 }
 
