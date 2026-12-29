@@ -227,7 +227,27 @@ function viewPacks() {
     errors.push(el('p', {className: 'muted'}, state.config.driver ? 'Warte auf Messwerte …' : 'Noch kein BMS eingerichtet.'));
   }
   return [state.paused ? el('p', {className: 'alert'}, (state.sniff.active ? 'Das Programm hört am RS485 nur mit und fragt nicht selbst ab.' : 'Die BMS-Abfrage ist pausiert.') + ' Unter „Einrichten“ kannst du sie fortsetzen.') : null,
-    ...errors, el('div', {className: 'packs'}, packs)].filter(Boolean);
+    ...recentEvents(), ...errors, el('div', {className: 'packs'}, packs), eventsPart()].filter(Boolean);
+}
+
+const eventTime = (e) => new Date(e.time).toLocaleString('de-DE');
+
+// Auffälligkeiten der letzten 24 Stunden stehen oben, alle anderen nur in der Liste.
+function recentEvents() {
+  const recent = state.events.filter((e) => new Date(state.now) - new Date(e.time) < 24 * 3600e3);
+  if (!recent.length) return [];
+  const [e] = recent;
+  return [el('p', {className: 'alert'}, `${packName(e.address)}, ${eventTime(e)}: ${e.text}.` +
+    (recent.length > 1 ? ` Weitere ${recent.length - 1} in den letzten 24 Stunden, siehe unten.` : ''))];
+}
+
+function eventsPart() {
+  if (!state.events.length) return null;
+  return el('section', {className: 'card events'}, el('h2', {}, 'Neustarts und SOC-Sprünge'),
+    el('p', {className: 'muted'}, 'Ein Sprung heißt: Der Ladestand hat sich stärker geändert, als der gemessene Strom erklärt. Auch ein Abgleich beim Vollladen oder ein von Hand gesetzter Wert erscheint hier.'),
+    el('div', {className: 'wide'}, el('table', {},
+      el('thead', {}, el('tr', {}, ['Zeit', 'Akku', 'Was'].map((h) => el('th', {}, h)))),
+      el('tbody', {}, state.events.map((e) => el('tr', {}, el('td', {}, eventTime(e)), el('td', {}, packName(e.address)), el('td', {}, e.text)))))));
 }
 
 // ----------------------------------------------------------- BMS-Einstellungen

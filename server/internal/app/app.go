@@ -55,6 +55,7 @@ type State struct {
 	BMSErrors   map[string]string `json:"bms_errors"` // je abgefragter Adresse
 	Packs       []PackState       `json:"packs"`
 	BalancerSet []BalancerState   `json:"balancers"`
+	Events      []BMSEvent        `json:"events"` // Auffaelligkeiten, neueste zuerst
 	Influx      OutputState       `json:"influx"`
 	MQTT        OutputState       `json:"mqtt"`
 }
@@ -109,6 +110,9 @@ type App struct {
 	pollGen     int
 	nextSummary time.Time
 
+	events  []BMSEvent         // neueste zuerst
+	watches map[int]*packWatch // je Adresse
+
 	sniff sniffer
 
 	bmsWrites bool // nur in Tests, siehe errBMSLocked
@@ -126,6 +130,7 @@ func New(path string, rs485Port, blePort int) (*App, error) {
 		log: newJournal(filepath.Join(filepath.Dir(path), "protokoll.txt"))}
 	a.log.mirror = a.debug.add
 	a.access = access{cfg: cfg.Access, sessions: map[[32]byte]session{}, failures: map[string]failure{}}
+	a.loadEvents()
 	a.apply(cfg)
 	return a, nil
 }
@@ -154,6 +159,7 @@ func (a *App) apply(cfg Config) {
 	a.cfg = cfg
 	a.packs = map[int]PackState{}
 	a.bmsErrors = map[string]string{}
+	a.watches = map[int]*packWatch{}
 	old := a.balancers
 	a.balancers = map[string]*BalancerState{}
 	for _, b := range cfg.Balancers {
@@ -202,7 +208,9 @@ func (a *App) overhear(b []byte) {
 	}
 	for _, p := range packs {
 		if slices.Contains(a.cfg.Addresses, p.Address) {
-			a.packs[p.Address] = PackState{Pack: p, Updated: time.Now(), Overheard: true}
+			now := time.Now()
+			a.packs[p.Address] = PackState{Pack: p, Updated: now, Overheard: true}
+			a.observe(p, now)
 			delete(a.bmsErrors, fmt.Sprint(p.Address))
 		}
 	}
@@ -265,7 +273,7 @@ func (a *App) snapshot() State {
 	s := State{
 		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Sniff: a.sniff.snapshot(), Busy: a.busy,
 		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
-		Packs: []PackState{}, BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
+		Packs: []PackState{}, Events: append([]BMSEvent{}, a.events...), BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
 	}
 	for k, v := range a.bmsErrors {
 		s.BMSErrors[k] = v
@@ -356,11 +364,14 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 		key := fmt.Sprint(address)
 		if err != nil {
 			a.bmsErrors[key] = err.Error()
+			a.watch(address).failed(err, time.Now())
 			a.log.note(true, "BMS-Adresse %d: %v", address, err)
 		} else {
 			delete(a.bmsErrors, key)
 			for _, p := range packs {
-				a.packs[p.Address] = PackState{Pack: p, Updated: time.Now()}
+				now := time.Now()
+				a.packs[p.Address] = PackState{Pack: p, Updated: now}
+				a.observe(p, now)
 			}
 		}
 		a.mu.Unlock()

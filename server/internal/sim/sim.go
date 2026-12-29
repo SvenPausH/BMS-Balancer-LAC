@@ -36,6 +36,7 @@ type Gateway struct {
 	BMSFault           atomic.Int32   // einer der Fehler BMSNotSaved usw.
 	bmsSettings        map[[3]byte][]byte
 	bmsClock           map[int]time.Duration // Abweichung der Uhr
+	restarts           map[int]time.Time     // ab wann der Akku wieder antwortet
 }
 
 // Start oeffnet die beiden Ports auf 127.0.0.1.
@@ -165,6 +166,9 @@ func (g *Gateway) serveRS485(c net.Conn) {
 		if int(addr) < g.First || int(addr) >= g.First+g.Packs {
 			continue
 		}
+		if since, ok := g.booted(int(addr)); ok && since < 0 {
+			continue
+		}
 		time.Sleep(30 * time.Millisecond)
 		count++
 		bus.Lock()
@@ -228,6 +232,11 @@ func readFull(r *bufio.Reader, b []byte) (int, error) {
 func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 	be := binary.BigEndian
 	info = []byte{cid2, cid3, 0xC5, 0x5C, 1, byte(addr)}
+	since, restarted := g.booted(addr)
+	remaining := 17800 - 900*addr
+	if restarted {
+		remaining += 6000
+	}
 	switch {
 	case cid2 == 0xB0:
 		current := int16(-1250 - rand.Intn(80))
@@ -240,12 +249,12 @@ func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 			cells = be.AppendUint16(cells, uint16(v*1000))
 		}
 		info = be.AppendUint32(info, uint32(sum*1000))
-		info = be.AppendUint16(info, uint16(17800-900*addr))
+		info = be.AppendUint16(info, uint16(remaining))
 		info = append(info, 5)
 		info = be.AppendUint16(info, 28100)
 		info = be.AppendUint16(info, 28000)
 		info = be.AppendUint16(info, uint16(120+addr))
-		info = append(info, byte((17800-900*addr)*100/28100), 100, 1, 0)
+		info = append(info, byte(remaining*100/28100), 100, 1, 0)
 		info = append(info, cells...)
 		info = append(info, 4)
 		for i := 0; i < 4; i++ {
@@ -262,6 +271,10 @@ func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 		info = append(info, 0, 0, 0, 0, 0xF6, 0xFB, 0xFF, 0xFF, 0x55, 0, 0, 0)
 		info = append(info, make([]byte, 16)...)
 		info = append(info, 1, 0)
+		if restarted && since < 6*time.Second {
+			info = append(info, 0, 0, 0, 0)
+			break
+		}
 		info = be.AppendUint16(info, 1400)
 		info = be.AppendUint16(info, 1500)
 	case simSettings[[2]byte{cid2, cid3}] != "":
@@ -316,6 +329,25 @@ func crc32(b []byte) uint32 {
 		}
 	}
 	return c
+}
+
+// Restart laesst das BMS neu starten: Es schweigt, meldet dann kurz ungueltige
+// Daten und Stromgrenzen von 0 und schaetzt seinen Ladestand neu.
+func (g *Gateway) Restart(addr int, silent time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.restarts == nil {
+		g.restarts = map[int]time.Time{}
+	}
+	g.restarts[addr] = time.Now().Add(silent)
+}
+
+// booted sagt, wie lange der letzte Neustart her ist; negativ heisst: noch still.
+func (g *Gateway) booted(addr int) (since time.Duration, restarted bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	t, ok := g.restarts[addr]
+	return time.Since(t), ok
 }
 
 func (g *Gateway) clockError(addr int) time.Duration {

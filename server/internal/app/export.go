@@ -138,6 +138,16 @@ func influxLines(s State, sent fresh) []string {
 			out = append(out, point("bms_temp").Tag("sensor", t.Name).Float("temperature", t.Value).Line(p.Updated))
 		}
 	}
+	for _, e := range s.Events {
+		// Gleicher Zeitpunkt und gleiche Tags: erneutes Senden aendert nichts.
+		if !sent.isNew(fmt.Sprint("event", e.Address, e.Kind, e.Time.UnixNano()), e.Time) {
+			continue
+		}
+		m := output.NewPoint("bms_event").Tag("pack", strconv.Itoa(e.Address)).Tag("kind", e.Kind).
+			Text("text", e.Text()).Float("soc_before", e.SOCBefore).Float("soc_after", e.SOCAfter).
+			Float("remaining_before_ah", e.RemainingBefore).Float("remaining_after_ah", e.RemainingAfter)
+		out = append(out, m.Line(e.Time))
+	}
 	for _, b := range s.BalancerSet {
 		if b.Cells == nil || b.Updated == nil || !sent.isNew(b.MAC, *b.Updated) {
 			continue

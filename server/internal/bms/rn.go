@@ -188,13 +188,21 @@ func rnQueryFrame(ctx context.Context, bus Bus, address int, cid2, cid3 byte) ([
 	}
 }
 
-func rnReturnError(rtn byte) error {
-	text := rnReturnCodes[rtn]
+// ReturnError ist ein Fehlercode, mit dem ein RN-BMS antwortet.
+type ReturnError byte
+
+// RNInvalidData meldet ein RN150 bei den Messwerten kurz nach dem Einschalten.
+const RNInvalidData ReturnError = 0x06
+
+func (e ReturnError) Error() string {
+	text := rnReturnCodes[byte(e)]
 	if text == "" {
 		text = "unbekannt"
 	}
-	return fmt.Errorf("BMS meldet Fehler %02X (%s)", rtn, text)
+	return fmt.Sprintf("BMS meldet Fehler %02X (%s)", byte(e), text)
 }
+
+func rnReturnError(rtn byte) error { return ReturnError(rtn) }
 
 func rnPayload(resp []byte, cid2, cid3 byte) ([]byte, error) {
 	if rtn := resp[5]; rtn != 0 {

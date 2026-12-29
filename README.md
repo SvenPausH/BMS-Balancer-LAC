@@ -168,6 +168,18 @@ Unter „Einrichten“:
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
 speichert sie auf Wunsch als Textdatei. Bytes mit unklarer Bedeutung zeigt es roh an.
 
+### Neustarts und SOC-Sprünge
+
+Das Programm meldet auf der Seite „Akkus“, wenn ein BMS neu gestartet ist oder sich der
+Ladestand stärker geändert hat, als der gemessene Strom erklärt. Zeitpunkt und Ladestand
+davor und danach stehen dauerhaft in `data/bms-ereignisse.jsonl`, die letzten 50 in der
+Oberfläche.
+
+Einen Neustart erkennt es beim RN150 an zwei von drei Anzeichen innerhalb einer Minute:
+keine Antwort, „Daten ungültig“ bei den Messwerten, beide Stromgrenzen auf 0. Fragt das
+Programm gerade nicht ab, sieht es auch nichts. Sprünge über eine Lücke von mehr als
+10 Minuten meldet es nicht.
+
 ### RN150 einstellen
 
 **Vorerst gesperrt (ab 0.7.1).** Der echte Schreibbefehl der Gobel-Software ist anders
@@ -238,6 +250,7 @@ Programm bis zu 20 MB Messwerte im Arbeitsspeicher auf und liefert sie nach.
 | `bms_pack` | `pack`, `name` | `voltage`, `current`, `power`, `soc`, `soh`, `remaining_ah`, `cycles`, `cell_min`, `cell_max`, `cell_diff`, `charge_mos`, `discharge_mos`, `warnings`, `protections` |
 | `bms_cell` | `pack`, `name`, `cell` | `voltage` |
 | `bms_temp` | `pack`, `name`, `sensor` | `temperature` |
+| `bms_event` | `pack`, `kind` (`restart`, `soc_jump`) | `text`, `soc_before`, `soc_after`, `remaining_before_ah`, `remaining_after_ah` |
 | `neey` | `pack`, `name`, `mac` | `voltage`, `current`, `balancing`, `status`, `temperature_1`, `cell_diff` |
 | `neey_cell` | `pack`, `name`, `mac`, `cell` | `voltage`, `resistance` (Ohm) |
 
@@ -245,6 +258,13 @@ Beispiel für Grafana mit InfluxQL, alle Zellspannungen von Akku 1:
 
 ```
 SELECT mean("voltage") FROM "bms_cell" WHERE "pack" = '1' AND $timeFilter GROUP BY time($__interval), "cell" fill(none)
+```
+
+Neustarts des BMS und SOC-Sprünge lassen sich in Grafana als Markierung („Annotation“)
+über jede Kurve legen, mit `text` als Textfeld:
+
+```
+SELECT "text" FROM "bms_event" WHERE $timeFilter
 ```
 
 Ein neuer Name für einen Akku beginnt in Grafana eine neue Linie. Wer über `pack`
