@@ -35,14 +35,20 @@ function notice(text) {
   $('notice').hidden = !text;
 }
 
+let running = false; // eine Aktion wartet auf ihr Ergebnis
+
 async function action(button, text, work) {
   button.disabled = true;
+  running = true;
   notice(text);
+  let result;
   try {
-    notice(await work() || '');
+    result = await work() || '';
   } catch (e) {
-    notice('Fehler: ' + e.message);
+    result = 'Fehler: ' + e.message;
   }
+  running = false;
+  notice(result);
   button.disabled = false;
 }
 
@@ -244,7 +250,7 @@ function viewSetup() {
   const gateway = el('section', {className: 'card'}, el('h2', {}, '1. Gateway (ESP32)'),
     el('div', {className: 'row'}, field('IP-Adresse', draft, 'gateway', {placeholder: '192.168.1.50'}),
       el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern')),
-    el('p', {className: state.gateway_error ? 'bad' : 'muted'}, gatewayText()));
+    el('p', {id: 'gateway-status', role: 'status'}));
 
   const bmsPart = el('section', {className: 'card'}, el('h2', {}, '2. BMS am RS485'),
     el('p', {}, draft.driver
@@ -306,9 +312,9 @@ function viewSetup() {
 function gatewayText() {
   if (!state.config.gateway) return 'Gateway nicht eingerichtet';
   if (state.gateway_error) return state.gateway_error;
-  if (!state.gateway) return 'Gateway wird verbunden …';
+  if (!state.gateway) return 'ESP32 wird verbunden …';
   const g = state.gateway;
-  return `Gateway ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm`;
+  return `ESP32 verbunden, Firmware ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm`;
 }
 
 const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#einrichten': viewSetup};
@@ -322,8 +328,13 @@ function render(force) {
   $('gateway').textContent = (state.demo ? 'Demo mit simulierten Geräten · ' : '') + gatewayText();
   $('gateway').className = state.gateway_error ? 'bad' : '';
   $('footer').textContent = `Version ${state.version}. Diese Version liest nur, sie verändert nichts an BMS und Balancern.`;
-  if (state.busy) notice(state.busy + ' …');
+  if (state.busy && running) notice(state.busy + ' …');
   if (page === '#akkus' || force) $('main').replaceChildren(...views[page]());
+  const status = $('gateway-status');
+  if (status) {
+    status.textContent = gatewayText();
+    status.className = state.gateway_error ? 'bad' : 'muted';
+  }
 }
 
 async function refresh() {

@@ -23,6 +23,8 @@ type Gateway struct {
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
 	listeners          []net.Listener
+	mu                 sync.Mutex
+	conns              []net.Conn
 }
 
 // Start oeffnet die beiden Ports auf 127.0.0.1.
@@ -41,7 +43,7 @@ func Start(packs, first int) (*Gateway, error) {
 		} else {
 			g.BLEPort = port
 		}
-		go accept(l, serve)
+		go g.accept(l, serve)
 	}
 	return g, nil
 }
@@ -51,10 +53,15 @@ func (g *Gateway) Close() {
 	for _, l := range g.listeners {
 		l.Close()
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, c := range g.conns {
+		c.Close()
+	}
 }
 
 // accept laesst wie die Firmware nur einen Client gleichzeitig zu.
-func accept(l net.Listener, serve func(net.Conn)) {
+func (g *Gateway) accept(l net.Listener, serve func(net.Conn)) {
 	var busy sync.Mutex
 	for {
 		c, err := l.Accept()
@@ -65,6 +72,9 @@ func accept(l net.Listener, serve func(net.Conn)) {
 			c.Close()
 			continue
 		}
+		g.mu.Lock()
+		g.conns = append(g.conns, c)
+		g.mu.Unlock()
 		go func() {
 			defer busy.Unlock()
 			defer c.Close()

@@ -17,7 +17,7 @@
 #include <esp_task_wdt.h>
 #include <lwip/sockets.h>
 
-static const char *FW_VERSION = "0.1.0";
+static const char *FW_VERSION = "0.1.2";
 static const uint16_t PORT_RS485 = 2485;
 static const uint16_t PORT_BLE = 2486;
 static const char *DEFAULT_PASSWORD = "bmsgateway";
@@ -143,6 +143,8 @@ static NimBLEClient *bleClient = nullptr;
 static NimBLERemoteCharacteristic *bleChar = nullptr;
 static volatile bool bleLost = false;
 static volatile bool bleTcpConnected = false;
+static volatile uint32_t bleTcpPeer = 0;  // IP des Go-Programms, fuer die Statusseite
+static volatile bool neeyConnected = false;
 static volatile uint32_t bleDropped = 0;
 
 class ClientEvents : public NimBLEClientCallbacks {
@@ -289,12 +291,14 @@ static void bleTask(void *) {
       } else {
         bleTcp.stop();
         bleTcp = incoming;
+        bleTcpPeer = (uint32_t)bleTcp.remoteIP();
         bleTcp.setNoDelay(true);
         enableKeepalive(bleTcp);
         line = "";
       }
     }
     bleTcpConnected = bleTcp && bleTcp.connected();
+    neeyConnected = bleChar != nullptr;
     if (!bleTcpConnected && bleClient && bleClient->isConnected()) bleDisconnect();
 
     if (bleTcpConnected && bleTcp.available()) {
@@ -412,6 +416,15 @@ static void pageStatus() {
     h += "<tr><td>" + String(k) + "<td>" + v;
   };
   h += "<table>";
+  // Das Go-Programm haelt den Bluetooth-Kanal (Port 2486) immer offen, den
+  // RS485-Kanal erst, wenn es BMS sucht oder abfragt.
+  row("Go-Programm", bleTcpConnected ? "<b>verbunden</b>, " + IPAddress(bleTcpPeer).toString()
+                                     : String("nicht verbunden"));
+  row("BMS (RS485)", rs485Client && rs485Client.connected()
+                         ? "wird genutzt von " + rs485Client.remoteIP().toString()
+                         : String("keine Abfrage aktiv"));
+  row("Neey (Bluetooth)", neeyConnected ? "Balancer wird gerade gelesen"
+                                        : "gerade keiner verbunden");
   row("Firmware", FW_VERSION);
   row("Laufzeit", String(millis() / 60000) + " min");
   row("WLAN", WiFi.status() == WL_CONNECTED
@@ -419,12 +432,12 @@ static void pageStatus() {
                   : String("nicht verbunden"));
   row("Freier Speicher", String(ESP.getFreeHeap() / 1024) + " kB (Minimum " +
                              String(ESP.getMinFreeHeap() / 1024) + " kB)");
-  row("RS485", "RX GPIO" + String(cfg.rxPin) + ", TX GPIO" + String(cfg.txPin) + ", " +
+  row("RS485-Anschluss", "RX GPIO" + String(cfg.rxPin) + ", TX GPIO" + String(cfg.txPin) + ", " +
                    String(cfg.baud) + " Baud");
   row("RS485 Bytes", "gesendet " + String(rs485Tx) + ", empfangen " + String(rs485Rx));
-  row("RS485-Client", rs485Client && rs485Client.connected() ? "verbunden" : "keiner");
-  row("Bluetooth-Client", bleTcpConnected ? "verbunden" : "keiner");
-  h += "</table><p><a href=/setup>Einstellungen und Update</a>";
+  h += "</table><p>Ein Balancer wird nur kurz zum Lesen verbunden. Die Seite aktualisiert sich "
+       "alle 5 Sekunden.<p><a href=/setup>Einstellungen und Update</a>";
+  web.sendHeader("Refresh", "5");
   web.send(200, "text/html", h);
 }
 

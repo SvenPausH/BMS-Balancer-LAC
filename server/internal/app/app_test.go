@@ -135,6 +135,28 @@ func TestFindsSinglePackAtAddressZero(t *testing.T) {
 	}
 }
 
+// Faellt das Gateway aus, muss das ohne Zutun sichtbar werden.
+func TestGatewayLossIsNoticed(t *testing.T) {
+	g, err := sim.Start(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(filepath.Join(t.TempDir(), "config.json"), g.RS485Port, g.BLEPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	if err := a.SetConfig(Config{Gateway: "127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Verbindung", func() bool { return a.Snapshot().Gateway != nil })
+	g.Close()
+	waitFor(t, "Meldung über den Ausfall", func() bool { return a.Snapshot().GatewayErr != "" })
+}
+
 func TestGuardAndValidation(t *testing.T) {
 	a, err := New(filepath.Join(t.TempDir(), "config.json"), 1, 1)
 	if err != nil {

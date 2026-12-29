@@ -218,21 +218,8 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		return time.Second
 	}
 	started := time.Now()
-	info, err := ble.Info(ctx)
-	a.mu.Lock()
-	if a.generation != gen {
-		a.mu.Unlock()
-		return 0
-	}
-	a.gwErr = ""
-	if err != nil {
-		a.gwErr = err.Error()
-	} else {
-		a.gwInfo = info
-	}
-	a.mu.Unlock()
-	if err != nil {
-		return 5 * time.Second
+	if !a.checkGateway(ctx, ble, gen) {
+		return time.Second
 	}
 	for _, ref := range cfg.Balancers {
 		a.mu.Lock()
@@ -253,8 +240,16 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		}
 		a.mu.Unlock()
 	}
-	// In kurzen Schritten warten, damit neue Einstellungen sofort greifen.
+	// In kurzen Schritten warten, damit neue Einstellungen sofort greifen und
+	// ein Ausfall des Gateways bald auffaellt.
+	checked := time.Now()
 	for time.Since(started) < time.Duration(cfg.NeeySeconds)*time.Second && ctx.Err() == nil {
+		if time.Since(checked) > 5*time.Second {
+			if !a.checkGateway(ctx, ble, gen) {
+				break
+			}
+			checked = time.Now()
+		}
 		time.Sleep(200 * time.Millisecond)
 		a.mu.Lock()
 		changed := a.generation != gen
@@ -264,6 +259,23 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		}
 	}
 	return 0
+}
+
+// checkGateway holt den Status des Gateways und meldet, ob es erreichbar ist
+// und die Konfiguration noch gilt.
+func (a *App) checkGateway(ctx context.Context, ble *gateway.BLE, gen int) bool {
+	info, err := ble.Info(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.generation != gen {
+		return false
+	}
+	if err != nil {
+		a.gwErr = err.Error()
+		return false
+	}
+	a.gwInfo, a.gwErr = info, ""
+	return true
 }
 
 func readNeey(ctx context.Context, ble *gateway.BLE, ref BalancerRef, state *BalancerState) error {
