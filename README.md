@@ -436,3 +436,14 @@ bringen. GitHub testet dann, baut den Container und legt das Release samt Tag an
 
 Ein neues BMS ist eine Datei in `server/internal/bms`, die `Driver` erfüllt, und
 ein Eintrag in `Drivers`. Quellen und Lizenzen: [LIZENZEN.md](LIZENZEN.md).
+
+## Lizenz
+
+Copyright (C) 2026 SvenPausH
+
+BMS-Balancer-LAC steht unter der [GNU General Public License, Version 3](LICENSE). Du darfst
+das Programm nutzen, ändern und weitergeben, auch gegen Geld. Wer es weitergibt, auch
+verändert, muss den Quellcode unter derselben Lizenz mitgeben. Es gibt keine Garantie, auch
+nicht für Schäden an Akkus oder Geräten.
+
+Übernommene Teile und ihre Lizenzen stehen in [LIZENZEN.md](LIZENZEN.md).
