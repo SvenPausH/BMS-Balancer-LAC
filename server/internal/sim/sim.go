@@ -210,16 +210,13 @@ func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 		info = append(info, 1, 0)
 		info = be.AppendUint16(info, 1400)
 		info = be.AppendUint16(info, 1500)
-	case cid2 == 0xC0 && cid3 == 1:
-		info = append(info, unhex("0DAC0E4203E80D4803E80ED803E80D480032FF3860")...)
-	case cid2 == 0xC0 && cid3 == 2:
-		info = append(info, unhex("0A2809C403E80A8C03E8092E03E80A8C0032006460")...)
-	case cid2 == 0xC2 && cid3 == 4:
-		info = append(info, unhex("0D48001E")...)
+	case simSettings[[2]byte{cid2, cid3}] != "":
+		info = append(info, unhex(simSettings[[2]byte{cid2, cid3}])...)
 	case cid2 == 0xC2 && cid3 == 6:
-		info = append(info, "SIMULATION V0.1"...)
-	case cid2 == 0xC2 && cid3 == 0x40:
-		info = append(info, unhex("01000101000101000202"+"2801C000000578FA560000000000000000000000")...)
+		info = append(info, "SIMULATION"...)
+	case cid2 == 0xC2 && cid3 == 9:
+		now := time.Now()
+		info = append(info, byte(now.Second()), byte(now.Minute()), byte(now.Hour()), byte(now.Day()), byte(now.Month()), byte(now.Year()-2000))
 	case cid2 == 0xA0 || cid2 == 0xA1 || cid2 == 0xA3 || cid2 == 0xC0 || cid2 == 0xC2 || cid2 == 0xC8 || cid2 == 0xD0 || cid2 == 0xE0:
 		return nil, 0x04
 	default:
@@ -355,4 +352,22 @@ func neeyFrame(pack int, cmd byte) []byte {
 	}
 	f[n-2], f[n-1] = sum, 0xFF
 	return f
+}
+
+// simSettings sind uebliche Einstellungen eines RN150.
+var simSettings = map[[2]byte]string{
+	{0xC0, 0x01}: "0DDE0E4203E80D4803E80ED803E80D480032FF3860",
+	{0xC0, 0x02}: "0A2809C403E80A8C03E8092E03E80A8C00320064",
+	{0xC0, 0x03}: "132403E8",
+	{0xC0, 0x04}: "0000DDE00000E4200BB80000D48003E8FF3860",
+	{0xC0, 0x05}: "0000A28000009C400BB80000A8C003E80064",
+	{0xC0, 0x06}: "38A43A9803E8753003FF38",
+	{0xC0, 0x07}: "C568C3740BB8B1E000327530030064",
+	{0xC0, 0x08}: "FFFF63C000467530030064",
+	{0xC0, 0x09}: "0C9E0CD000640C9E07D00ADC0AAA00640ADC07D0",
+	{0xC0, 0x0E}: "050008",
+	{0xC2, 0x02}: "00810E423E806000C8",
+	{0xC2, 0x04}: "0D48001E0014",
+	{0xC2, 0x05}: "FF00002580000025800007A120",
+	{0xC2, 0x40}: "07000201000A010005022801C000000578FA24000000000000000000000000",
 }

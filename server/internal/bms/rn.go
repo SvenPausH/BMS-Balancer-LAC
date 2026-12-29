@@ -297,48 +297,46 @@ func rnWarnings(data []byte, packs []Pack) error {
 	return r.err
 }
 
-// rnSettings sind alle lesbaren Bloecke. fields nennt die Felder in der
-// Reihenfolge der Gobel-Software. Die Rohdaten koennen weitere, dort nicht
-// gezeigte Felder enthalten, deshalb werden sie nicht danach zerlegt.
+// rnSettings sind alle lesbaren Bloecke. C2/06 und C2/07 sind nach ihrem Inhalt
+// benannt; in der Protokollbeschreibung sind beide vertauscht.
 var rnSettings = []struct {
 	cid2, cid3 byte
 	name       string
-	fields     string
 }{
-	{0xA0, 0, "Protokollversion", ""},
-	{0xA1, 0, "Seriennummer", ""},
-	{0xA3, 0, "Produktinfo", ""},
-	{0xC0, 0x01, "Zelle Überspannung", ""},
-	{0xC0, 0x02, "Zelle Unterspannung", ""},
-	{0xC0, 0x03, "Zelle Ausfallspannung", "obere Spannung, untere Spannung"},
-	{0xC0, 0x04, "Akku Überspannung", "Alarm, Schutz, Verzögerung, Rückkehr, Freigabestrom"},
-	{0xC0, 0x05, "Akku Unterspannung", "Alarm, Schutz, Verzögerung, Rückkehr, Freigabestrom"},
-	{0xC0, 0x06, "Ladestrom", "Alarm, Schutz, Verzögerung, automatische Freigabe, Sperrversuche, Freigabestrom"},
-	{0xC0, 0x07, "Entladestrom", "Alarm, Schutz 1.1 mit Verzögerung, Schutz 1.2 mit Verzögerung, automatische Freigabe, Sperrversuche, Freigabestrom"},
-	{0xC0, 0x08, "Kurzschluss", "Schutz 2 mit Verzögerung, Kurzschlussstrom mit Verzögerung, automatische Freigabe, Sperrversuche, Freigabestrom"},
-	{0xC0, 0x09, "Temperatur Laden", "Übertemperatur und Untertemperatur je Alarm, Schutz, Rückkehr"},
-	{0xC0, 0x0A, "Temperatur Entladen", "Übertemperatur und Untertemperatur je Alarm, Schutz, Rückkehr"},
-	{0xC0, 0x0B, "Umgebungstemperatur", "Übertemperatur und Untertemperatur je Alarm, Schutz, Rückkehr"},
-	{0xC0, 0x0C, "MOSFET-Temperatur", "für Laden und Entladen je Alarm, Schutz, Rückkehr"},
-	{0xC0, 0x0D, "Heizfolie", "Alarm, Schutz, Rückkehr"},
-	{0xC0, 0x0E, "Ladestand niedrig", "Alarm, Abschaltung, Freigabe"},
-	{0xC2, 0x01, "Akku-Aufbau", "Zellenzahl, Zelltyp, Nennkapazität, volle Kapazität, Restkapazität, Zyklen"},
-	{0xC2, 0x02, "Strom und Laden", "Stromsensor, Spannungs- und Stromgrenze der Hardware, SOC-Schwelle, Ladeschlussstrom"},
-	{0xC2, 0x03, "Energieparameter", "Eigenverbrauch, Schlafspannung, Ruhezeit, Prüfzeit, SHIP-Spannung"},
-	{0xC2, 0x04, "Balancing", "Startspannung, Startdifferenz"},
-	{0xC2, 0x05, "Kommunikation", "Adresse, Baudraten RS232, RS485 und CAN"},
-	{0xC2, 0x06, "Versionen", ""},
-	{0xC2, 0x07, "BMS-Produktion", ""},
-	{0xC2, 0x08, "Protokollversion (C2)", ""},
-	{0xC2, 0x09, "Uhrzeit", ""},
-	{0xC2, 0x0A, "Akku-Produktion", ""},
-	{0xC2, 0x0B, "Funktionsschalter", ""},
-	{0xC2, 0x40, "Wechselrichter", ""},
-	{0xC8, 0x01, "Kalibrierstatus", ""},
-	{0xC8, 0x02, "Kalibrierwerte", ""},
-	{0xD0, 0x01, "Balancing-Zustand", ""},
-	{0xD0, 0x02, "Zustand der Funktionsschalter", ""},
-	{0xE0, 0x01, "Anzahl paralleler Akkus", ""},
+	{0xA0, 0, "Protokollversion"},
+	{0xA1, 0, "Seriennummer"},
+	{0xA3, 0, "Produktinfo"},
+	{0xC0, 0x01, "Zelle Überspannung"},
+	{0xC0, 0x02, "Zelle Unterspannung"},
+	{0xC0, 0x03, "Zelle Ausfallspannung"},
+	{0xC0, 0x04, "Akku Überspannung"},
+	{0xC0, 0x05, "Akku Unterspannung"},
+	{0xC0, 0x06, "Ladestrom"},
+	{0xC0, 0x07, "Entladestrom"},
+	{0xC0, 0x08, "Kurzschluss"},
+	{0xC0, 0x09, "Temperatur Laden"},
+	{0xC0, 0x0A, "Temperatur Entladen"},
+	{0xC0, 0x0B, "Umgebungstemperatur"},
+	{0xC0, 0x0C, "MOSFET-Temperatur"},
+	{0xC0, 0x0D, "Heizfolie"},
+	{0xC0, 0x0E, "Ladestand niedrig"},
+	{0xC2, 0x01, "Akku-Aufbau"},
+	{0xC2, 0x02, "Strom und Laden"},
+	{0xC2, 0x03, "Energieparameter"},
+	{0xC2, 0x04, "Balancing"},
+	{0xC2, 0x05, "Kommunikation"},
+	{0xC2, 0x06, "BMS-Seriennummer"},
+	{0xC2, 0x07, "BMS-Softwareversion"},
+	{0xC2, 0x08, "Protokollversion (C2)"},
+	{0xC2, 0x09, "Uhrzeit"},
+	{0xC2, 0x0A, "Akku-Seriennummer"},
+	{0xC2, 0x0B, "Funktionsschalter"},
+	{0xC2, 0x40, "Wechselrichter"},
+	{0xC8, 0x01, "Kalibrierstatus"},
+	{0xC8, 0x02, "Kalibrierwerte"},
+	{0xD0, 0x01, "Balancing-Zustand"},
+	{0xD0, 0x02, "Zustand der Funktionsschalter"},
+	{0xE0, 0x01, "Anzahl paralleler Akkus"},
 }
 
 func (RN) ReadSettings(ctx context.Context, bus Bus, address int) []Setting {
@@ -353,11 +351,8 @@ func (RN) ReadSettings(ctx context.Context, bus Bus, address int) []Setting {
 		} else {
 			set.Raw = strings.ToUpper(hex.EncodeToString(data))
 			set.Values = rnDecodeSetting(s.cid2, s.cid3, data)
-			switch {
-			case s.cid2 == 0xC0 && s.cid3 == 0x02 && set.Values != nil:
-				set.Note = "Aufbau vermutet, wie bei Zelle Überspannung"
-			case set.Values == nil && s.fields != "":
-				set.Note = "Noch nicht entschlüsselt. Enthält: " + s.fields
+			if set.Values == nil {
+				set.Note = "Noch nicht entschlüsselt"
 			}
 		}
 		out = append(out, set)
@@ -367,67 +362,4 @@ func (RN) ReadSettings(ctx context.Context, bus Bus, address int) []Setting {
 		}
 	}
 	return out
-}
-
-// rnDecodeSetting entschluesselt nur Bloecke, deren Aufbau beschrieben ist.
-func rnDecodeSetting(cid2, cid3 byte, data []byte) []Value {
-	r := &reader{b: data}
-	r.take(2) // Anzahl Akkus, Adresse
-	var out []Value
-	add := func(name, format string, v any) {
-		out = append(out, Value{name, strings.Replace(fmt.Sprintf(format, v), ".", ",", 1)})
-	}
-	mv := func(name string) { add(name, "%.3f V", float64(r.u16())/1000) }
-	ms := func(name string) { add(name, "%d ms", r.u16()) }
-	switch {
-	case cid2 == 0xC0 && (cid3 == 0x01 || cid3 == 0x02):
-		// Beschrieben ist nur 01 (Ueberspannung). Bei 02 zeigt die Gobel-Software
-		// dieselben Felder; nur bei gleicher Laenge wird gleich gelesen.
-		if len(data) != 23 {
-			return nil
-		}
-		mv("Alarm")
-		mv("Schutz 1")
-		ms("Schutz 1 Verzögerung")
-		mv("Schutz 1 Rückkehr")
-		r.take(2)
-		mv("Schutz 2")
-		ms("Schutz 2 Verzögerung")
-		mv("Schutz 2 Rückkehr")
-		r.take(2)
-		add("Freigabestrom", "%.0f A", float64(r.i16())/100)
-	case cid2 == 0xC2 && cid3 == 0x40:
-		r.take(9)
-		add("Ladeschlussspannung", "%.1f V", float64(r.u16())/10)
-		add("Entladeschlussspannung", "%.1f V", float64(r.u16())/10)
-		r.take(2)
-		add("Max. Ladestrom", "%.1f A", float64(r.i16())/10)
-		add("Max. Entladestrom", "%.1f A", float64(r.i16())/10)
-	default:
-		if text := printable(data); text != "" {
-			return []Value{{"Text", text}}
-		}
-		return nil
-	}
-	if r.err != nil {
-		return nil
-	}
-	return out
-}
-
-// printable liefert Seriennummern und Versionen als Text, sonst "".
-func printable(data []byte) string {
-	if len(data) < 3 {
-		return ""
-	}
-	text := strings.TrimRight(string(data[2:]), "\x00 ")
-	if len(text) < 6 {
-		return ""
-	}
-	for _, c := range []byte(text) {
-		if c < 0x20 || c > 0x7E {
-			return ""
-		}
-	}
-	return text
 }

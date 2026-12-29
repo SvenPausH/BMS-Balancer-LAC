@@ -3,7 +3,6 @@ package bms
 import (
 	"bytes"
 	"encoding/hex"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -179,29 +178,63 @@ func TestRNSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := rnDecodeSetting(0xC0, 1, data)
-	if len(v) != 8 || v[7].Value != "-2 A" || v[1].Value != "3,650 V" || v[4].Value != "3,800 V" {
-		t.Errorf("%v", v)
+	get := func(cid2, cid3 byte, raw []byte) map[string]string {
+		m := map[string]string{}
+		for _, v := range rnDecodeSetting(cid2, cid3, raw) {
+			m[v.Name] = v.Value
+		}
+		return m
 	}
-	if rnDecodeSetting(0xC0, 2, data[:20]) != nil {
-		t.Error("Unterspannung mit unbekannter Länge entschlüsselt")
+	check := func(got map[string]string, want ...string) {
+		t.Helper()
+		for i := 0; i < len(want); i += 2 {
+			if got[want[i]] != want[i+1] {
+				t.Errorf("%s: %q statt %q", want[i], got[want[i]], want[i+1])
+			}
+		}
 	}
-	if v := rnDecodeSetting(0xC2, 6, []byte("\x01\x00JLD-BMS V0.00.05\x00\x00")); len(v) != 1 || v[0].Value != "JLD-BMS V0.00.05" {
-		t.Errorf("Text falsch: %v", v)
+	check(get(0xC0, 1, data), "Alarm", "3,500 V", "Schutz 1", "3,650 V", "Schutz 2", "3,800 V", "Freigabestrom", "-2,00 A")
+
+	// Rohdaten eines RN150, verglichen mit der Anzeige der Gobel-Software.
+	check(get(0xC0, 2, unhex("01020A2809C403E80A8C03E8092E03E80A8C00320064")), "Alarm", "2,600 V", "Schutz 1", "2,500 V",
+		"Schutz 2", "2,350 V", "Schutz 2 Rückkehr", "2,700 V", "Freigabestrom", "1,00 A")
+	check(get(0xC0, 4, unhex("01010000DDE00000E4200BB80000D48003E8FF3860")), "Alarm", "56,80 V", "Schutz", "58,40 V",
+		"Verzögerung", "3000 ms", "Rückkehr", "54,40 V", "Freigabestrom", "-2,00 A", "Bedeutung unbekannt", "03E8 60")
+	check(get(0xC0, 6, unhex("010138A43A9803E8753003FF38")), "Alarm", "145,00 A", "Schutz", "150,00 A", "Sperre nach Versuchen", "3")
+	check(get(0xC0, 7, unhex("0101C568C3740BB8B1E000327530030064")), "Alarm", "-150,00 A", "Schutz 1.1", "-155,00 A",
+		"Schutz 1.2", "-200,00 A", "Schutz 1.2 Verzögerung", "50 ms", "Automatische Freigabe nach", "30000 ms")
+	check(get(0xC0, 8, unhex("0101FFFF63C000467530030064")), "Kurzschlussstrom", "-400,00 A", "Verzögerung", "70 µs")
+	check(get(0xC0, 0x0A, unhex("01010C9E0CD000640C9E07D00A4609E200640A4607D0")), "Übertemperatur Schutz", "55,0 °C",
+		"Untertemperatur Alarm", "-10,0 °C", "Untertemperatur Schutz", "-20,0 °C")
+	check(get(0xC0, 0x0C, unhex("01010E2E0F2800640DFC07D00E2E0F2800640DFC03E8")), "Laden Schutz", "115,0 °C", "Entladen Rückkehr", "85,0 °C")
+	check(get(0xC2, 1, unhex("010210FFFF000000000000016D606D1A271D01D90000000000")), "Zellenzahl", "16", "Zelltyp", "LiFePO4",
+		"Nennkapazität", "280,00 Ah", "Volle Kapazität", "279,30 Ah", "Zyklen", "473")
+	check(get(0xC2, 2, unhex("010100810E423E806000C8")), "Stromsensor", "129 µΩ", "Stromgrenze Hardware", "160,00 A",
+		"SOC-Schwelle", "96 %", "Ladeschlussstrom", "2,00 A")
+	check(get(0xC2, 3, unhex("010102200BB805A005A00A5A")), "Eigenverbrauch", "544 mW", "SHIP-Spannung Zelle", "2,650 V")
+	check(get(0xC2, 5, unhex("0101FF00002580000025800007A120")), "Adresse", "255", "RS485", "9600 Baud", "CAN", "500000 Baud")
+	check(get(0xC2, 9, unhex("010120200F1D0C1A")), "Uhr im BMS", "29.12.2026 15:32:32")
+	check(get(0xC2, 0x40, unhex("010107000201000A010005022801C000000578FA24000000000000000000000000")),
+		"Status", "Wechselrichter verbunden, Parallelbetrieb, Hauptakku", "Akkus parallel", "2",
+		"Ladeschlussspannung", "55,2 V", "Max. Entladestrom", "-150,0 A")
+	check(get(0xA1, 0, []byte("\x05A1234\x00")), "Text", "A1234")
+	check(get(0xC2, 7, []byte("\x01\x01PJLD-BMS V0\x00\x00")), "Text", "JLD-BMS V0")
+	if v := rnDecodeSetting(0xA3, 0, []byte("AKKU-1\x006246\x00")); len(v) != 2 || v[1].Value != "6246" {
+		t.Error(v)
 	}
-	if v := rnDecodeSetting(0xC2, 4, []byte{1, 1, 0x0D, 0x48, 0, 30}); v != nil {
-		t.Errorf("Zahlen als Text gelesen: %v", v)
+
+	// Bei unerwarteter Laenge lieber nichts anzeigen als etwas Falsches.
+	for key := range rnLayouts {
+		if v := rnDecodeSetting(key[0], key[1], make([]byte, 3)); v != nil {
+			t.Errorf("%X mit falscher Länge entschlüsselt: %v", key, v)
+		}
 	}
 	data, err = rnPayload(rnExtract(rnInverterEx), 0xC2, 0x40)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v = rnDecodeSetting(0xC2, 0x40, data)
-	want := []Value{{"Ladeschlussspannung", "57,4 V"}, {"Entladeschlussspannung", "41,6 V"},
-		{"Max. Ladestrom", "35,0 A"}, {"Max. Entladestrom", "-155,5 A"}}
-	if !reflect.DeepEqual(v, want) {
-		t.Errorf("%v", v)
-	}
+	check(get(0xC2, 0x40, data), "Ladeschlussspannung", "57,4 V", "Entladeschlussspannung", "41,6 V",
+		"Max. Ladestrom", "35,0 A", "Max. Entladestrom", "-155,5 A")
 }
 
 // Beispiel aus dem Kommentar von GobelBms_PC200.cpp (BSC).

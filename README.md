@@ -135,8 +135,7 @@ Unter „Einrichten“:
 4. Alles speichern.
 
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
-speichert sie auf Wunsch als Textdatei. Damit lässt sich der noch unbekannte Aufbau
-entschlüsseln.
+speichert sie auf Wunsch als Textdatei. Bytes mit unklarer Bedeutung zeigt es roh an.
 
 ## Gobel-Software über das Gateway
 
