@@ -128,8 +128,8 @@ entfernen. Meldet PlatformIO fehlende udev-Regeln, steht die Lösung in der
    gefunden. Sind mehrere da, in `platformio.ini` zum Beispiel
    `upload_port = /dev/ttyUSB0` ergänzen.
 
-Das überschreibt die BSC-Firmware samt Einstellungen. Wer zurück will, sollte die
-BSC-Einstellungen vorher exportieren oder einen zweiten ESP32 nehmen.
+Das überschreibt die BSC-Firmware samt Einstellungen. Wer zurück will, sichert vorher den
+ganzen Chip: [ESP32 mit BSC-Firmware umstellen](docs/bsc-umflashen.md).
 
 Spätere Versionen lassen sich ohne Kabel über die Webseite des Gateways einspielen
 (Datei `.pio/build/gateway/firmware.bin`).
