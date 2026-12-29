@@ -167,15 +167,6 @@ Einstellungen, Protokoll und Sicherungen liegen im Volume `bms-balancer-lac_bms-
 bleiben dabei erhalten. Nur `docker compose down -v` löscht sie. Wer bei einer bestimmten
 Version bleiben will, ersetzt in `compose.yaml` das `latest` durch deren Nummer.
 
-**Solange das Repository privat ist,** muss sich Docker einmal bei GitHub anmelden:
-
-1. Ein [Token erstellen](https://github.com/settings/tokens/new?scopes=read:packages&description=bms-balancer):
-   „classic“, nur mit dem Recht `read:packages`.
-2. `docker login ghcr.io -u DEIN-GITHUB-NAME` aufrufen und das Token als Passwort eingeben.
-   Wer `docker` mit `sudo` benutzt, braucht es auch hier.
-
-Läuft das Token ab, die beiden Schritte wiederholen.
-
 **Vom einzelnen Programm zu Docker wechseln:** das Programm beenden und aus dem Ordner, in
 dem `data` und `compose.yaml` liegen, die Einstellungen übernehmen:
 
