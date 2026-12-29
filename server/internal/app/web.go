@@ -79,9 +79,11 @@ func (a *App) Handler() http.Handler {
 			return
 		}
 		v, err := a.ReadSettings(r.Context(), address)
+		a.describeBMS(address, v)
 		reply(w, v, err)
 	})
 	a.neeyRoutes(mux)
+	a.bmsRoutes(mux)
 	a.sniffRoutes(mux)
 	a.debugRoutes(mux)
 	a.accessRoutes(mux)

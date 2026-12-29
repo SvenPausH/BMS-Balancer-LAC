@@ -190,6 +190,18 @@ const (
 // anderer Verkehr am Bus, wird sie wiederholt. Das ist nur fuer Lesebefehle
 // unbedenklich.
 func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) []byte) ([]byte, error) {
+	return r.query(ctx, request, extract, attempts)
+}
+
+// Once ist derselbe Bus ohne Wiederholungen, fuer Schreibbefehle.
+type Once struct{ *RS485 }
+
+// Query sendet die Anfrage genau einmal.
+func (o Once) Query(ctx context.Context, request []byte, extract func([]byte) []byte) ([]byte, error) {
+	return o.query(ctx, request, extract, 1)
+}
+
+func (r *RS485) query(ctx context.Context, request []byte, extract func([]byte) []byte, attempts int) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {

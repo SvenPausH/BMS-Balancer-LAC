@@ -54,6 +54,10 @@ type Setting struct {
 	Error  string  `json:"error,omitempty"`
 	Values []Value `json:"values,omitempty"`
 	Note   string  `json:"note,omitempty"` // was ueber den Aufbau bekannt ist
+
+	Edits  []Edit `json:"edits,omitempty"`  // was sich jetzt aendern laesst
+	Clock  bool   `json:"clock,omitempty"`  // Uhr, die sich stellen laesst
+	Locked string `json:"locked,omitempty"` // warum ein aenderbarer Block noch gesperrt ist
 }
 
 // Value ist ein entschluesselter Einzelwert einer Einstellung.

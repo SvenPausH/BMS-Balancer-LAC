@@ -30,8 +30,8 @@ func (RN) Addresses() []int {
 	return append(a, 0xFF)
 }
 
-// rnReadCommands sind die einzigen Befehle, die gesendet werden duerfen. Alle
-// Schreibbefehle (A2, A8, C1, C3, C9, D1) fehlen absichtlich.
+// rnReadCommands sind die einzigen Befehle, die rnRequest baut. Schreiben geht
+// nur mit rnWriteRequest.
 var rnReadCommands = map[byte]bool{
 	0xA0: true, 0xA1: true, 0xA3: true, 0xB0: true, 0xB1: true,
 	0xC0: true, 0xC2: true, 0xC8: true, 0xD0: true, 0xE0: true,
@@ -163,6 +163,14 @@ var rnReturnCodes = map[byte]string{
 
 // rnQuery sendet eine Leseanfrage und liefert die Nutzdaten ohne INFO-Kopf und CRC32.
 func rnQuery(ctx context.Context, bus Bus, address int, cid2, cid3 byte) ([]byte, error) {
+	resp, err := rnQueryFrame(ctx, bus, address, cid2, cid3)
+	if err != nil {
+		return nil, err
+	}
+	return rnPayload(resp, cid2, cid3)
+}
+
+func rnQueryFrame(ctx context.Context, bus Bus, address int, cid2, cid3 byte) ([]byte, error) {
 	req, err := rnRequest(address, cid2, cid3)
 	if err != nil {
 		return nil, err
@@ -175,18 +183,22 @@ func rnQuery(ctx context.Context, bus Bus, address int, cid2, cid3 byte) ([]byte
 		// Eine Fehlermeldung kommt auch, wenn die Anfrage durch einen
 		// Zusammenstoss verstuemmelt ankam. Deshalb einmal nachfragen.
 		if resp[5] == 0 || try == 2 {
-			return rnPayload(resp, cid2, cid3)
+			return resp, nil
 		}
 	}
 }
 
+func rnReturnError(rtn byte) error {
+	text := rnReturnCodes[rtn]
+	if text == "" {
+		text = "unbekannt"
+	}
+	return fmt.Errorf("BMS meldet Fehler %02X (%s)", rtn, text)
+}
+
 func rnPayload(resp []byte, cid2, cid3 byte) ([]byte, error) {
 	if rtn := resp[5]; rtn != 0 {
-		text := rnReturnCodes[rtn]
-		if text == "" {
-			text = "unbekannt"
-		}
-		return nil, fmt.Errorf("BMS meldet Fehler %02X (%s)", rtn, text)
+		return nil, rnReturnError(rtn)
 	}
 	info := resp[8 : len(resp)-3]
 	if len(info) < 8 {
@@ -195,8 +207,8 @@ func rnPayload(resp []byte, cid2, cid3 byte) ([]byte, error) {
 	if info[0] != cid2 || info[1] != cid3 {
 		return nil, fmt.Errorf("Antwort gehört zu Befehl %02X/%02X statt %02X/%02X", info[0], info[1], cid2, cid3)
 	}
-	// Die CRC32 am Ende wird nicht geprueft: laut BSC-Quelltext gibt es damit
-	// bei Gobel ein Problem. Die Pruefsumme des Rahmens ist bereits geprueft.
+	// Die CRC32 am Ende prueft nur RNReadBlock vor dem Schreiben. Zum Anzeigen
+	// reicht die Pruefsumme des Rahmens.
 	return info[4 : len(info)-4], nil
 }
 

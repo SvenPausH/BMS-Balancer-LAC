@@ -236,14 +236,15 @@ function viewSettings() {
   const addresses = state.packs.map((p) => p.address);
   const select = el('select', {id: 'address'}, addresses.map((a) =>
     el('option', {value: a, selected: settings && settings.address === a}, packName(a))));
+  if (settings && settings.edit) return [el('div', {className: 'setup'}, bmsEditor(settings.edit))];
   const card = el('div', {className: 'card'}, el('h2', {}, 'Einstellungen im BMS'),
-    el('p', {}, 'Liest alle beschriebenen Einstellungen. Es wird nichts verändert. Wo der Aufbau noch nicht bekannt ist, stehen die Rohdaten.'),
+    el('p', {}, 'Liest alle beschriebenen Einstellungen. Das Lesen verändert nichts. Wo der Aufbau noch nicht bekannt ist, stehen die Rohdaten.'),
     el('div', {className: 'row'}, el('label', {}, 'Akku', select),
       el('button', {className: 'main', disabled: !addresses.length, onclick: (e) => action(e.target, 'Einstellungen werden gelesen, das dauert bis zu einer halben Minute.', async () => {
         const address = Number(select.value);
         settings = {address, list: await api('POST', 'settings/' + address)};
         render(true);
-      })}, 'Einstellungen lesen'),
+      })}, settings ? 'Neu lesen' : 'Einstellungen lesen'),
       settings && el('button', {onclick: saveSettings}, 'Als Datei speichern')));
   if (settings) {
     card.append(el('div', {className: 'wide'}, el('table', {},
@@ -251,10 +252,106 @@ function viewSettings() {
       el('tbody', {}, settings.list.map((s) => el('tr', {},
         el('td', {}, s.code), el('td', {}, s.name),
         el('td', {className: s.error ? 'muted' : ''}, s.error || [(s.values || []).map((v) => el('div', {}, `${v.name}: ${v.value}`)),
-            s.note && el('div', {className: 'muted'}, s.note)]),
+            s.note && el('div', {className: 'muted'}, s.note), bmsChange(s)]),
         el('td', {className: 'raw'}, s.raw)))))));
   }
-  return [card];
+  if (settings) card.append(el('p', {className: 'muted'}, 'Kurzschlussschutz, Akku-Aufbau, Kommunikation, Wechselrichter und Kalibrierung lassen sich hier absichtlich nicht ändern.'));
+  return settings && settings.result ? [el('div', {className: 'setup'}, bmsResult(settings.result)), card] : [card];
+}
+
+// Knopf zum Ändern eines Blocks oder der Grund, warum es noch nicht geht.
+function bmsChange(s) {
+  if (s.locked) return el('div', {className: 'muted'}, s.locked);
+  if (!s.edits && !s.clock) return null;
+  if (state.access.level < 2) return el('div', {className: 'muted'}, 'Zum Ändern bitte unter „Einrichten“ anmelden.');
+  return el('button', {onclick: (e) => action(e.target, '', async () => {
+    const backups = s.clock ? [] : (await api('GET', `bms/${settings.address}/backups`)).filter((b) => b.code === s.code);
+    settings.result = null;
+    settings.edit = {block: s, backups, review: !!s.clock, values: Object.fromEntries((s.edits || []).map((f) => [f.name, f.value]))};
+    render(true);
+    scrollTo(0, 0);
+  })}, s.clock ? 'Uhr stellen' : 'Ändern');
+}
+
+function bmsResult(r) {
+  return el('section', {className: 'card'}, el('h2', {}, 'Ergebnis'), el('p', {className: r.ok ? '' : 'alert'}, r.message),
+    (r.items || []).length ? el('div', {className: 'wide'}, el('table', {},
+      el('thead', {}, el('tr', {}, ['Einstellung', 'Vorher', 'Gewünscht', 'Jetzt im BMS'].map((h) => el('th', {}, h)))),
+      el('tbody', {}, r.items.map((i) => el('tr', {}, el('td', {}, i.name), el('td', {}, i.old), el('td', {}, i.wanted),
+        el('td', {className: i.ok ? '' : 'bad'}, i.actual || 'unbekannt')))))) : null);
+}
+
+function bmsEditor(edit) {
+  const {block, values} = edit;
+  const fields = block.edits || [];
+  const changed = fields.filter((f) => Math.abs(values[f.name] - f.value) > 1e-9);
+  const back = () => { settings.edit = null; notice(''); render(true); };
+  const title = `${block.name}, ${packName(settings.address)}`;
+  if (edit.review) {
+    const cancel = el('button', {onclick: () => { if (block.clock) back(); else { edit.review = false; render(true); } }}, 'Zurück');
+    return el('section', {className: 'card'}, el('h2', {}, block.clock ? 'Uhr stellen' : 'Änderungen prüfen'),
+      el('p', {}, block.clock
+        ? `Die Uhr im BMS (${title}) wird auf die Zeit dieses Geräts gestellt, jetzt ${new Date().toLocaleTimeString('de-DE', {timeStyle: 'short'})} Uhr. Schutzwerte ändern sich dabei nicht.`
+        : `Diese Werte werden in das BMS geschrieben (${title}):`),
+      block.clock ? null : el('div', {className: 'wide'}, el('table', {},
+        el('thead', {}, el('tr', {}, ['Einstellung', 'Bisher', 'Neu'].map((h) => el('th', {}, h)))),
+        el('tbody', {}, changed.map((f) => el('tr', {}, el('td', {}, f.name), el('td', {}, fieldText(f, f.value)),
+          el('td', {}, el('strong', {}, fieldText(f, values[f.name])))))))),
+      el('p', {className: 'muted'}, 'Das Programm sichert vorher die bisherigen Werte und liest das BMS danach zur Kontrolle neu aus. Das dauert bis zu zwei Minuten. Die Gobel-Software darf dabei nicht verbunden sein.'),
+      el('div', {className: 'row'}, el('button', {className: 'main', onclick: (e) => {
+        cancel.disabled = true;
+        action(e.target, 'Wird geschrieben und zurückgelesen. Bitte warten …', async () => {
+          const {address} = settings;
+          let result;
+          try {
+            result = await api('PUT', 'bms/' + address, {code: block.code, raw: block.raw, offset: -new Date().getTimezoneOffset(),
+              values: Object.fromEntries(changed.map((f) => [f.name, values[f.name]]))});
+          } finally {
+            cancel.disabled = false;
+          }
+          settings.edit = null;
+          settings.result = result;
+          render(true);
+          scrollTo(0, 0);
+          try {
+            settings = {address, result, list: await api('POST', 'settings/' + address)};
+          } catch (err) {
+            settings = null;
+            throw new Error(result.message + ' Die Einstellungen ließen sich danach nicht neu lesen: ' + err.message);
+          } finally {
+            render(true);
+          }
+          return result.ok ? 'Geschrieben und geprüft.' : 'Bitte das Ergebnis ansehen.';
+        });
+      }}, block.clock ? 'Uhr jetzt stellen' : 'Jetzt in das BMS schreiben'), cancel));
+  }
+  return [el('form', {className: 'card', onsubmit: (e) => {
+    e.preventDefault();
+    edit.review = changedNow();
+    notice(edit.review ? '' : 'Du hast noch nichts geändert.');
+    render(true);
+  }}, el('h2', {}, title),
+  el('p', {className: 'muted'}, 'Verstelle Schutzwerte nur, wenn du weißt, was deine Zellen vertragen. Die Grenzen hier passen zu LiFePO4.'),
+  el('div', {className: 'fields'}, fields.map((f) => el('label', {}, f.name,
+    el('input', {type: 'number', min: Math.min(f.min, f.value), max: Math.max(f.max, f.value), step: 'any', required: true,
+      value: values[f.name].toFixed(f.digits), oninput: (e) => { values[f.name] = e.target.valueAsNumber; }}),
+    el('span', {className: 'muted'}, `${num(f.min, f.digits)} bis ${num(f.max, f.digits)} ${f.unit}`)))),
+  el('div', {className: 'row'}, el('button', {className: 'main', type: 'submit'}, 'Änderungen prüfen'),
+    el('button', {type: 'button', onclick: back}, 'Abbrechen'))),
+  edit.backups.length ? el('section', {className: 'card'}, el('h2', {}, 'Gesicherte frühere Werte'),
+    el('p', {className: 'muted'}, 'Vor jedem Schreiben gesichert. „In das Formular laden“ schreibt noch nichts.'),
+    edit.backups.map((b) => el('div', {className: 'backup'},
+      el('div', {}, el('strong', {}, new Date(b.time).toLocaleString('de-DE')), el('div', {className: 'muted'}, b.text)),
+      el('button', {onclick: () => {
+        for (const f of fields) if (f.name in b.values) values[f.name] = b.values[f.name];
+        notice('Werte vom ' + new Date(b.time).toLocaleString('de-DE') + ' stehen im Formular. Zum Schreiben auf „Änderungen prüfen“ klicken.');
+        render(true);
+        scrollTo(0, 0);
+      }}, 'In das Formular laden')))) : null];
+
+  function changedNow() {
+    return fields.some((f) => Math.abs(values[f.name] - f.value) > 1e-9);
+  }
 }
 
 function saveSettings() {
@@ -696,7 +793,7 @@ function render(force) {
     a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('gateway').textContent = (state.demo ? 'Demo mit simulierten Geräten · ' : '') + gatewayText();
   $('gateway').className = state.gateway_error ? 'bad' : '';
-  $('footer').textContent = `Version ${state.version}. Am BMS liest diese Version nur. Neey-Balancer verändert sie nur, wenn du es ausdrücklich bestätigst.`;
+  $('footer').textContent = `Version ${state.version}. BMS und Neey-Balancer verändert das Programm nur, wenn du es ausdrücklich bestätigst.`;
   if (state.busy && running) notice(state.busy + ' …');
   // Beim Tippen oder Auswählen auf der Protokollseite nichts unter den Fingern austauschen.
   const typing = page === '#protokoll' && document.activeElement && document.activeElement.matches('main textarea, main select');

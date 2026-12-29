@@ -33,6 +33,9 @@ type Gateway struct {
 	mu                 sync.Mutex
 	conns              []net.Conn
 	neeySettings       map[int][]byte // geschriebene Einstellungen je Balancer
+	BMSFault           atomic.Int32   // einer der Fehler BMSNotSaved usw.
+	bmsSettings        map[[3]byte][]byte
+	bmsClock           map[int]time.Duration // Abweichung der Uhr
 }
 
 // Start oeffnet die beiden Ports auf 127.0.0.1.
@@ -173,7 +176,17 @@ func (g *Gateway) serveRS485(c net.Conn) {
 				continue // Zusammenstoss, unsere Anfrage geht verloren
 			}
 		}
-		info, rtn := g.answer(int(addr), cid2, cid3)
+		var info []byte
+		var rtn byte
+		if cid2 == 0xC1 || cid2 == 0xC3 {
+			var silent bool
+			if rtn, silent = g.writeBMS(addr, cid2, append(head[3:], rest[:n]...)); silent {
+				bus.Unlock()
+				continue
+			}
+		} else {
+			info, rtn = g.answer(int(addr), cid2, cid3)
+		}
 		resp := rnResponse(addr, rtn, info)
 		c.Write(resp[:len(resp)/2])
 		time.Sleep(5 * time.Millisecond)
@@ -252,11 +265,11 @@ func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 		info = be.AppendUint16(info, 1400)
 		info = be.AppendUint16(info, 1500)
 	case simSettings[[2]byte{cid2, cid3}] != "":
-		info = append(info, unhex(simSettings[[2]byte{cid2, cid3}])...)
+		info = append(info, g.bmsBlock(byte(addr), cid2, cid3)...)
 	case cid2 == 0xC2 && cid3 == 6:
 		info = append(info, "SIMULATION"...)
 	case cid2 == 0xC2 && cid3 == 9:
-		now := time.Now()
+		now := time.Now().Add(g.clockError(addr))
 		info = append(info, byte(now.Second()), byte(now.Minute()), byte(now.Hour()), byte(now.Day()), byte(now.Month()), byte(now.Year()-2000))
 	case cid2 == 0xA0 || cid2 == 0xA1 || cid2 == 0xA3 || cid2 == 0xC0 || cid2 == 0xC2 || cid2 == 0xC8 || cid2 == 0xD0 || cid2 == 0xE0:
 		return nil, 0x04
@@ -272,12 +285,107 @@ func rnResponse(addr, rtn byte, info []byte) []byte {
 	l := uint16((16-(n>>8+n>>4&15+n&15)&15)&15)<<12 | uint16(n)
 	f := []byte{0x37, 0x45, 0x11, addr, 0x46, rtn, byte(l >> 8), byte(l)}
 	f = append(f, info...)
+	if rtn == 0 && n > 8 {
+		binary.BigEndian.PutUint32(f[len(f)-4:], crc32(f[4:len(f)-4]))
+	}
 	var sum uint16
 	for _, v := range f[2:] {
 		sum += uint16(v)
 	}
 	f = binary.BigEndian.AppendUint16(f, -sum)
 	return append(f, 0x0D)
+}
+
+// crc32 wie im STM32: ganze Woerter, niederwertiges Byte zuerst.
+func crc32(b []byte) uint32 {
+	b = append([]byte(nil), b...)
+	for len(b)%4 != 0 {
+		b = append(b, 0)
+	}
+	c := ^uint32(0)
+	for i := 0; i < len(b); i += 4 {
+		for k := 3; k >= 0; k-- {
+			for bit := 7; bit >= 0; bit-- {
+				in := uint32(b[i+k]) >> bit & 1
+				top := c >> 31
+				c <<= 1
+				if top != in {
+					c ^= 0x04C11DB7
+				}
+			}
+		}
+	}
+	return c
+}
+
+func (g *Gateway) clockError(addr int) time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if d, ok := g.bmsClock[addr]; ok {
+		return d
+	}
+	return time.Duration(70-addr) * time.Minute
+}
+
+func (g *Gateway) bmsBlock(addr, cid2, cid3 byte) []byte {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if b := g.bmsSettings[[3]byte{addr, cid2, cid3}]; b != nil {
+		return b
+	}
+	return unhex(simSettings[[2]byte{cid2, cid3}])
+}
+
+// Fehler fuer BMSFault.
+const (
+	BMSNotSaved = 1 // bestaetigt, speichert aber nicht
+	BMSSilent   = 2 // speichert, antwortet aber nicht
+	BMSLost     = 3 // der naechste Befehl geht verloren
+	BMSGarbage  = 4 // speichert etwas anderes
+	BMSOther    = 5 // veraendert zusaetzlich einen anderen Block
+	BMSRefuse   = 6 // lehnt ab
+)
+
+// writeBMS verarbeitet C1/C3. msg reicht von CID1 bis einschliesslich CRC32.
+func (g *Gateway) writeBMS(addr, cid2 byte, msg []byte) (rtn byte, silent bool) {
+	g.Writes.Add(1)
+	fault := g.BMSFault.Load()
+	switch fault {
+	case BMSLost:
+		g.BMSFault.Store(0)
+		return 0, true
+	case BMSRefuse:
+		return 0x06, false
+	}
+	end := len(msg) - 4
+	if end < 10 || binary.BigEndian.Uint32(msg[end:]) != crc32(msg[:end]) || msg[4] != cid2 || msg[6] != 0xC5 || msg[7] != 0x5C || msg[8] != 1 || msg[9] != addr {
+		return 0x02, false
+	}
+	key := [3]byte{addr, cid2 - 1, msg[5]}
+	data := append([]byte(nil), msg[10:end]...)
+	old := g.bmsBlock(addr, key[1], key[2])
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.bmsSettings == nil {
+		g.bmsSettings, g.bmsClock = map[[3]byte][]byte{}, map[int]time.Duration{}
+	}
+	switch {
+	case fault == BMSNotSaved:
+	case key[1] == 0xC2 && key[2] == 9 && len(data) == 6:
+		t := time.Date(2000+int(data[5]), time.Month(data[4]), int(data[3]), int(data[2]), int(data[1]), int(data[0]), 0, time.Local)
+		g.bmsClock[int(addr)] = time.Until(t)
+	case len(old) == 0 || len(old) != len(data):
+		return 0x06, false
+	default:
+		if fault == BMSGarbage {
+			data[len(data)-1]++
+		}
+		g.bmsSettings[key] = data
+	}
+	if fault == BMSOther {
+		g.bmsSettings[[3]byte{addr, 0xC0, 3}] = []byte{1, 2, 3, 4}
+	}
+	return 0, fault == BMSSilent
 }
 
 func unhex(s string) []byte {
@@ -473,8 +581,13 @@ var simSettings = map[[2]byte]string{
 	{0xC0, 0x07}: "C568C3740BB8B1E000327530030064",
 	{0xC0, 0x08}: "FFFF63C000467530030064",
 	{0xC0, 0x09}: "0C9E0CD000640C9E07D00ADC0AAA00640ADC07D0",
+	{0xC0, 0x0A}: "0CD00D0200640CD007D009E209B0006409E207D0",
+	{0xC0, 0x0B}: "0CD00D0200640CD007D009E209B0006409E207D0",
+	{0xC0, 0x0C}: "0E2E0E9200640E2E07D00E2E0E9200640E2E07D0",
+	{0xC0, 0x0D}: "0ADC0B4000640ADC07D00ADC0B4000640ADC07D0",
 	{0xC0, 0x0E}: "050008",
 	{0xC2, 0x02}: "00810E423E806000C8",
+	{0xC2, 0x03}: "00C80BB805A0001E0A28",
 	{0xC2, 0x04}: "0D48001E0014",
 	{0xC2, 0x05}: "FF00002580000025800007A120",
 	{0xC2, 0x40}: "07000201000A010005022801C000000578FA24000000000000000000000000",

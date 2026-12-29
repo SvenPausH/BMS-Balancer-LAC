@@ -47,12 +47,14 @@ func (a *App) backupPath() string {
 }
 
 // saveBackup haengt die Sicherung an und stellt sicher, dass sie auf der Platte liegt.
-func (a *App) saveBackup(b NeeyBackup) error {
-	line, err := json.Marshal(b)
+func (a *App) saveBackup(b NeeyBackup) error { return appendLine(a.backupPath(), b) }
+
+func appendLine(path string, v any) error {
+	line, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(a.backupPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

@@ -19,8 +19,9 @@ Neey ─Bluetooth┘
 Der ESP32 reicht nur Daten durch. Protokolle, Auswertung und Oberfläche stecken
 im Go-Programm.
 
-**Stand: Schritt 3, dazu Schritt 5.** Am BMS liest das Programm nur, es enthält dafür keine
-Schreibbefehle. Neey-Balancer lassen sich einstellen. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
+**Stand: Schritt 4, dazu Schritt 5.** Neey-Balancer und der RN150 lassen sich einstellen,
+andere BMS liest das Programm nur. Das Schreiben am RN150 ist bisher nur mit dem Simulator
+getestet. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
 werden an echter Hardware gelesen.
 
 | Schritt | Inhalt | Stand |
@@ -28,7 +29,7 @@ werden an echter Hardware gelesen.
 | 1 | RN150 und Neey lesen und anzeigen | fertig |
 | 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
 | 3 | Neey einstellen | fertig, an echter Hardware bestätigt |
-| 4 | RN150 einstellen | offen |
+| 4 | RN150 einstellen | fertig, bisher nur mit Simulator getestet |
 | 5 | weitere BMS | nur lesen, mit Beispieldaten geprüft, an keinem echten BMS getestet |
 
 ## Unterstützte BMS
@@ -167,6 +168,24 @@ Unter „Einrichten“:
 
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
 speichert sie auf Wunsch als Textdatei. Bytes mit unklarer Bedeutung zeigt es roh an.
+
+### RN150 einstellen
+
+Der Schreibbefehl ist nach der Protokollbeschreibung gebaut. Deshalb gibt das Programm
+das Ändern je Akku in drei Stufen frei:
+
+1. **Uhr stellen.** Das ändert keine Schutzwerte.
+2. **SOC-Alarm** (Block „Ladestand niedrig“), sobald die Uhr nachweislich gestellt ist.
+3. **Schutzwerte und Balancing**, sobald der SOC-Alarm geändert und zurückgelesen ist.
+
+Bei jedem Schreiben liest das Programm den Block frisch, vergleicht ihn mit der Anzeige,
+prüft Grenzen und Reihenfolge der Werte, sichert den alten Stand und liest danach den
+ganzen Block zurück. In den Stufen 1 und 2 vergleicht es auch die übrigen Einstellungen.
+Steht danach etwas Unerwartetes im BMS, sperrt es das Schreiben für diesen Akku.
+
+Die Sicherungen liegen in `data/bms-sicherungen.jsonl`. Gesperrt bleiben
+Kurzschlussschutz, Akku-Aufbau, Kommunikation, Wechselrichter, Kalibrierung und alle
+Werte mit unklarer Bedeutung.
 
 ### Neey-Balancer einstellen
 
