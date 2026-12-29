@@ -18,18 +18,117 @@
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
+#include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <lwip/sockets.h>
 #include <mbedtls/md.h>
 
-static const char *FW_VERSION = "0.1.4";
+static const char *FW_VERSION = "0.1.5";
 static const uint16_t PORT_RS485 = 2485;
 static const uint16_t PORT_BLE = 2486;
 static const char *DEFAULT_PASSWORD = "bmsgateway";
 static const uint32_t WDT_SECONDS = 90;
 static const uint32_t AP_FALLBACK_MS = 60UL * 1000;
 static const uint32_t WIFI_REBOOT_MS = 15UL * 60 * 1000;
+static const uint32_t WIFI_REFRESH_MS = 15UL * 60 * 1000;
+static const uint32_t TRIAL_OK_MS = 60UL * 1000;
+static const uint32_t TRIAL_FAIL_MS = 5UL * 60 * 1000;
+static const uint32_t MIN_HEAP_BLOCK = 10 * 1024;
 static const uint8_t BUTTON_PIN = 0;
+
+// ------------------------------------------------------------------ Neustarts
+
+// Steht im RTC-Speicher: uebersteht Neustarts, aber keinen Stromausfall. So
+// muss dafuer nichts in den Flash geschrieben werden.
+enum Why : uint32_t { WHY_NONE, WHY_SETTINGS, WHY_UPDATE, WHY_WIFI, WHY_HEAP, WHY_BLE, WHY_TRIAL, WHY_BUTTON };
+struct RestartLog {
+  uint32_t magic, count, why;
+};
+static RTC_NOINIT_ATTR RestartLog restartLog;
+static const uint32_t RESTART_MAGIC = 0x424D5347;
+static uint32_t lastWhy = WHY_NONE;
+
+static void restartInit() {
+  if (restartLog.magic != RESTART_MAGIC || esp_reset_reason() == ESP_RST_POWERON) {
+    restartLog.magic = RESTART_MAGIC;
+    restartLog.count = 0;
+  } else {
+    restartLog.count++;
+    lastWhy = restartLog.why;
+  }
+  restartLog.why = WHY_NONE;
+}
+
+static void restartNow(Why why) {
+  restartLog.why = why;
+  Serial.printf("Neustart, Grund %u\n", (unsigned)why);
+  Serial.flush();
+  ESP.restart();
+}
+
+static const char *restartText() {
+  switch (lastWhy) {
+    case WHY_SETTINGS: return "neue Einstellungen";
+    case WHY_UPDATE: return "Update";
+    case WHY_WIFI: return "WLAN zu lange weg";
+    case WHY_HEAP: return "Speicher zu knapp";
+    case WHY_BLE: return "Bluetooth hing";
+    case WHY_TRIAL: return "neue Firmware ohne WLAN, zur&uuml;ck zur alten";
+    case WHY_BUTTON: return "Einstellungen per Taster gel&ouml;scht";
+  }
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "Strom eingeschaltet";
+    case ESP_RST_BROWNOUT: return "Unterspannung";
+    case ESP_RST_PANIC: return "Absturz";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "Watchdog";
+    default: return "unbekannt";
+  }
+}
+
+// millis() laeuft nach 49 Tagen ueber, das hier nicht.
+static uint32_t uptimeSeconds() { return esp_timer_get_time() / 1000000; }
+
+// Der groesste zusammenhaengende Block zeigt Fragmentierung, der freie
+// Speicher allein nicht.
+static uint32_t largestBlock() {
+  return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+static uint32_t minBlock = UINT32_MAX;
+
+static void heapLoop() {
+  static uint32_t last = 0;
+  static uint8_t low = 0;
+  if (millis() - last < 5000) return;
+  last = millis();
+  uint32_t block = largestBlock();
+  minBlock = min(minBlock, block);
+  low = block < MIN_HEAP_BLOCK ? low + 1 : 0;
+  // Eine Minute lang zu knapp: geordnet neu starten statt haengen zu bleiben.
+  if (low >= 12) restartNow(WHY_HEAP);
+}
+
+// ------------------------------------------------------- Firmware auf Probe
+
+// Nach einem Update laeuft die neue Firmware auf Probe. Startet der Chip neu,
+// bevor sie bestaetigt ist, nimmt der Bootloader wieder die alte.
+extern "C" bool verifyRollbackLater() { return true; }
+
+static bool onTrial = false;
+
+static void trialInit() {
+  esp_ota_img_states_t state;
+  onTrial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+            state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+static void trialPassed() {
+  if (!onTrial) return;
+  if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) onTrial = false;
+}
 
 // ---------------------------------------------------------------- Einstellungen
 
@@ -42,7 +141,8 @@ struct Settings {
 static Preferences prefs;
 
 static void loadSettings() {
-  prefs.begin("gateway", false);
+  // Nur lesend: im Betrieb wird nichts in den Flash geschrieben.
+  prefs.begin("gateway", true);
   cfg.ssid = prefs.getString("ssid", "");
   cfg.wifiPass = prefs.getString("wpass", "");
   cfg.host = prefs.getString("host", "bms-gateway");
@@ -52,9 +152,12 @@ static void loadSettings() {
   cfg.rxPin = prefs.getUChar("rx", 16);
   cfg.txPin = prefs.getUChar("tx", 17);
   cfg.baud = prefs.getUInt("baud", 9600);
+  prefs.end();
 }
 
-static void saveSettings() {
+// Schreibt die Einstellungen und liest sie zur Kontrolle zurueck.
+static bool saveSettings() {
+  if (!prefs.begin("gateway", false)) return false;
   prefs.putString("ssid", cfg.ssid);
   prefs.putString("wpass", cfg.wifiPass);
   prefs.putString("host", cfg.host);
@@ -63,6 +166,12 @@ static void saveSettings() {
   prefs.putUChar("rx", cfg.rxPin);
   prefs.putUChar("tx", cfg.txPin);
   prefs.putUInt("baud", cfg.baud);
+  bool ok = prefs.getString("ssid", "") == cfg.ssid && prefs.getString("wpass", "") == cfg.wifiPass &&
+            prefs.getString("host", "") == cfg.host && prefs.getString("dpass", "") == cfg.devPass &&
+            prefs.getString("key", "") == cfg.key && prefs.getUChar("rx", 0) == cfg.rxPin &&
+            prefs.getUChar("tx", 0) == cfg.txPin && prefs.getUInt("baud", 0) == cfg.baud;
+  prefs.end();
+  return ok;
 }
 
 static bool usablePin(int pin, bool output) {
@@ -135,7 +244,7 @@ static bool clientAllowed(WiFiClient &client, uint16_t port) {
 static HardwareSerial &rs485 = Serial2;
 static WiFiServer rs485Server(PORT_RS485, 2);
 static WiFiClient rs485Client;
-static uint32_t rs485Tx = 0, rs485Rx = 0;
+static uint64_t rs485Tx = 0, rs485Rx = 0;
 
 static void rs485Loop() {
   if (rs485Server.hasClient()) {
@@ -175,7 +284,7 @@ static void rs485Loop() {
 // ------------------------------------------------------------------- Bluetooth
 //
 // Befehle vom Go-Programm (je eine Zeile):
-//   INFO                  Antwort: INFO fw=.. uptime=.. heap=.. rssi=..
+//   INFO                  Antwort: INFO fw=.. uptime=.. heap=.. block=.. rssi=.. usw.
 //   SCAN <sekunden>       Antwort: DEV <mac> <adresstyp> <rssi> <name> ..., SCANEND
 //   CONN <mac> <typ>      Antwort: CONNECTED oder ERR <text>
 //   TX <hex>              schreibt auf Characteristic FFE1; bei Fehler ERR <text>
@@ -218,22 +327,27 @@ static void onNotify(NimBLERemoteCharacteristic *, uint8_t *data, size_t len, bo
   }
 }
 
-static void bleReply(const String &line) {
-  if (bleTcp && bleTcp.connected()) bleTcp.print(line + "\n");
+static void bleReply(String line) {
+  line += '\n';
+  if (bleTcp && bleTcp.connected()) bleTcp.print(line);
 }
 
 static void bleForward() {
   static const char *digits = "0123456789abcdef";
   BleChunk chunk;
+  // Laeuft staendig, deshalb fester Puffer statt String.
+  static char line[3 + 2 * sizeof(chunk.data) + 1];
   while (xQueueReceive(bleQueue, &chunk, 0) == pdTRUE) {
-    String line;
-    line.reserve(4 + chunk.len * 2);
-    line = "RX ";
+    size_t n = 0;
+    line[n++] = 'R';
+    line[n++] = 'X';
+    line[n++] = ' ';
     for (uint16_t i = 0; i < chunk.len; i++) {
-      line += digits[chunk.data[i] >> 4];
-      line += digits[chunk.data[i] & 15];
+      line[n++] = digits[chunk.data[i] >> 4];
+      line[n++] = digits[chunk.data[i] & 15];
     }
-    bleReply(line);
+    line[n++] = '\n';
+    if (bleTcp && bleTcp.connected()) bleTcp.write((const uint8_t *)line, n);
   }
 }
 
@@ -246,6 +360,10 @@ static void bleDisconnect() {
     bleClient->disconnect();
     for (int i = 0; i < 600 && !bleLinkEnded; i++) vTaskDelay(pdMS_TO_TICKS(10));
     vTaskDelay(pdMS_TO_TICKS(50));
+    // Kommt das Ende der Verbindung mehrmals nicht an, haengt der Funkteil.
+    static uint8_t stuck = 0;
+    stuck = bleLinkEnded ? 0 : stuck + 1;
+    if (stuck >= 3) restartNow(WHY_BLE);
   }
   bleLost = false;
   xQueueReset(bleQueue);
@@ -300,16 +418,22 @@ static void bleWrite(const String &hex) {
   if (hex.length() % 2 || len == 0 || len > sizeof(data)) return bleReply("ERR Laenge");
   for (size_t i = 0; i < len; i++) {
     if (!isxdigit(hex[2 * i]) || !isxdigit(hex[2 * i + 1])) return bleReply("ERR Hex");
-    data[i] = strtoul(hex.substring(2 * i, 2 * i + 2).c_str(), nullptr, 16);
+    const char pair[3] = {hex[2 * i], hex[2 * i + 1], 0};
+    data[i] = strtoul(pair, nullptr, 16);
   }
   if (!bleChar || !bleClient->isConnected()) return bleReply("ERR nicht verbunden");
   if (!bleChar->writeValue(data, len, false)) bleReply("ERR Schreiben");
 }
 
 static String infoFields() {
-  return "fw=" + String(FW_VERSION) + " uptime=" + String(millis() / 1000) +
-         " heap=" + String(ESP.getFreeHeap()) + " minheap=" + String(ESP.getMinFreeHeap()) +
-         " rssi=" + String(WiFi.RSSI()) + " reset=" + String((int)esp_reset_reason());
+  char s[200];
+  snprintf(s, sizeof(s),
+           "fw=%s uptime=%u heap=%u minheap=%u block=%u minblock=%u rssi=%d reset=%d restarts=%u why=%u",
+           FW_VERSION, (unsigned)uptimeSeconds(), (unsigned)ESP.getFreeHeap(),
+           (unsigned)ESP.getMinFreeHeap(), (unsigned)largestBlock(),
+           (unsigned)min(minBlock, largestBlock()), (int)WiFi.RSSI(), (int)esp_reset_reason(),
+           (unsigned)restartLog.count, (unsigned)lastWhy);
+  return s;
 }
 
 static void bleHandleLine(String line) {
@@ -341,6 +465,7 @@ static void bleHandleLine(String line) {
 static void bleTask(void *) {
   esp_task_wdt_add(nullptr);
   String line;
+  line.reserve(200);
   for (;;) {
     esp_task_wdt_reset();
     if (bleServer.hasClient()) {
@@ -388,6 +513,7 @@ static void bleTask(void *) {
 
 static bool apActive = false;
 static uint32_t wifiLostSince = 0;
+static uint32_t lastContact = 0;  // zuletzt Go-Programm oder Browser verbunden
 
 static String chipSuffix() {
   char s[5];
@@ -415,9 +541,22 @@ static void wifiSetup() {
 static void wifiLoop() {
   static uint32_t lastTry = 0;
   static bool mdns = false;
-  if (!cfg.ssid.length()) return;
+  static uint32_t connectedSince = 0;
+  if (!cfg.ssid.length()) {
+    if (millis() > TRIAL_OK_MS) trialPassed();
+    return;
+  }
   if (WiFi.status() == WL_CONNECTED) {
     wifiLostSince = 0;
+    if (!connectedSince) connectedSince = millis() | 1;
+    if (millis() - connectedSince > TRIAL_OK_MS) trialPassed();
+    // Der Chip kann sich fuer verbunden halten, obwohl nichts mehr ankommt.
+    // Meldet sich lange niemand, das WLAN deshalb neu aufbauen.
+    if (bleTcpConnected || (rs485Client && rs485Client.connected())) lastContact = millis();
+    if (millis() - lastContact > WIFI_REFRESH_MS) {
+      lastContact = lastTry = millis();
+      WiFi.reconnect();
+    }
     if (!mdns) mdns = MDNS.begin(cfg.host.c_str());
     if (apActive && WiFi.softAPgetStationNum() == 0) {
       apActive = false;
@@ -426,10 +565,14 @@ static void wifiLoop() {
     }
     return;
   }
+  connectedSince = 0;
   if (!wifiLostSince) wifiLostSince = millis() | 1;
   uint32_t lost = millis() - wifiLostSince;
   if (lost > AP_FALLBACK_MS) startAp();
-  if (lost > WIFI_REBOOT_MS && WiFi.softAPgetStationNum() == 0) ESP.restart();
+  if (WiFi.softAPgetStationNum() == 0) {
+    if (onTrial && lost > TRIAL_FAIL_MS) restartNow(WHY_TRIAL);
+    if (lost > WIFI_REBOOT_MS) restartNow(WHY_WIFI);
+  }
   // Waehrend jemand am Einrichtungs-WLAN haengt nicht neu verbinden, das
   // wuerde den Funkkanal wechseln und ihn hinauswerfen.
   if (millis() - lastTry > 20000 && WiFi.softAPgetStationNum() == 0) {
@@ -441,7 +584,7 @@ static void wifiLoop() {
 // -------------------------------------------------------------------- Webseite
 
 static WebServer web(80);
-static bool restartPending = false;
+static Why restartPending = WHY_NONE;
 
 static String esc(const String &s) {
   String out;
@@ -472,7 +615,10 @@ static const char *PAGE_HEAD =
     "<h1>BMS-Gateway</h1>";
 
 static void pageStatus() {
-  String h = PAGE_HEAD;
+  lastContact = millis();
+  String h;
+  h.reserve(3072);  // einmal belegen statt bei jeder Zeile zu wachsen
+  h = PAGE_HEAD;
   auto row = [&](const char *k, const String &v) {
     h += "<tr><td>" + String(k) + "<td>" + v;
   };
@@ -486,13 +632,18 @@ static void pageStatus() {
                          : String("keine Abfrage aktiv"));
   row("Neey (Bluetooth)", neeyConnected ? "Balancer wird gerade gelesen"
                                         : "gerade keiner verbunden");
-  row("Firmware", FW_VERSION);
-  row("Laufzeit", String(millis() / 60000) + " min");
+  row("Firmware", String(FW_VERSION) + (onTrial ? " (auf Probe, gleich best&auml;tigt)" : ""));
+  uint32_t up = uptimeSeconds() / 60;
+  row("Laufzeit", String(up / 1440) + " Tage " + String(up / 60 % 24) + " h " + String(up % 60) + " min");
+  row("Letzter Start", String(restartText()) + ", " + String(restartLog.count) +
+                           " Neustarts seit Strom an");
   row("WLAN", WiFi.status() == WL_CONNECTED
                   ? esc(cfg.ssid) + ", " + WiFi.localIP().toString() + ", " + String(WiFi.RSSI()) + " dBm"
                   : String("nicht verbunden"));
   row("Freier Speicher", String(ESP.getFreeHeap() / 1024) + " kB (Minimum " +
                              String(ESP.getMinFreeHeap() / 1024) + " kB)");
+  row("Gr&ouml;&szlig;ter freier Block", String(largestBlock() / 1024) + " kB (Minimum " +
+                                             String(min(minBlock, largestBlock()) / 1024) + " kB)");
   row("RS485-Anschluss", "RX GPIO" + String(cfg.rxPin) + ", TX GPIO" + String(cfg.txPin) + ", " +
                    String(cfg.baud) + " Baud");
   row("RS485 Bytes", "gesendet " + String(rs485Tx) + ", empfangen " + String(rs485Rx));
@@ -505,7 +656,10 @@ static void pageStatus() {
 
 static void pageSetup() {
   if (!authorized()) return;
-  String h = PAGE_HEAD;
+  lastContact = millis();
+  String h;
+  h.reserve(4096);
+  h = PAGE_HEAD;
   h += "<form method=post action=/save>";
   auto field = [&](const char *label, const char *name, const String &value, const char *extra) {
     h += "<label>" + String(label) + "<input name=" + name + " value=\"" + esc(value) + "\" " + extra + "></label>";
@@ -557,9 +711,11 @@ static void actionSave() {
   cfg.rxPin = rx;
   cfg.txPin = tx;
   cfg.baud = baud;
-  saveSettings();
+  if (!saveSettings())
+    return finish(500, "Die Einstellungen lie&szlig;en sich nicht sicher speichern. Bitte noch einmal versuchen.");
+  trialPassed();  // sonst braechte der Neustart die alte Firmware zurueck
   finish(200, "Gespeichert. Das Gateway startet neu.");
-  restartPending = true;
+  restartPending = WHY_SETTINGS;
 }
 
 static bool updateAllowed = false;
@@ -569,7 +725,10 @@ static void updateUpload() {
   esp_task_wdt_reset();
   if (up.status == UPLOAD_FILE_START) {
     updateAllowed = web.authenticate("admin", cfg.devPass.c_str());
-    if (updateAllowed) Update.begin(UPDATE_SIZE_UNKNOWN);
+    if (updateAllowed) {
+      trialPassed();
+      Update.begin(UPDATE_SIZE_UNKNOWN);
+    }
   } else if (!updateAllowed) {
     return;
   } else if (up.status == UPLOAD_FILE_WRITE) {
@@ -588,7 +747,7 @@ static void actionUpdate() {
   updateAllowed = false;
   if (!ok) return finish(500, "Update fehlgeschlagen, die alte Firmware bleibt aktiv.");
   finish(200, "Update eingespielt. Das Gateway startet neu.");
-  restartPending = true;
+  restartPending = WHY_UPDATE;
 }
 
 // Taster (GPIO0) 6 Sekunden halten: Einstellungen loeschen.
@@ -599,8 +758,12 @@ static void buttonLoop() {
   } else if (!pressed) {
     pressed = millis() | 1;
   } else if (millis() - pressed > 6000) {
-    prefs.clear();
-    ESP.restart();
+    if (prefs.begin("gateway", false)) {
+      prefs.clear();
+      prefs.end();
+    }
+    trialPassed();
+    restartNow(WHY_BUTTON);
   }
 }
 
@@ -608,6 +771,8 @@ static void buttonLoop() {
 
 void setup() {
   Serial.begin(115200);
+  restartInit();
+  trialInit();
   loadSettings();
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   Serial.printf("\nBMS-Gateway %s, Reset-Grund %d\n", FW_VERSION, (int)esp_reset_reason());
@@ -641,9 +806,10 @@ void loop() {
   rs485Loop();
   web.handleClient();
   buttonLoop();
-  if (restartPending) {
+  heapLoop();
+  if (restartPending != WHY_NONE) {
     delay(1000);
-    ESP.restart();
+    restartNow(restartPending);
   }
   if (millis() - lastReport > 10000) {
     lastReport = millis();
