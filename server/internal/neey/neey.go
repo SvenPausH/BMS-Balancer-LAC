@@ -1,4 +1,4 @@
-// Package neey liest Neey-/Heltec-Balancer (GW-24S4EB, EK-24S4EB, EK-24S10EB,
+// Package neey liest und konfiguriert Neey-/Heltec-Balancer (GW-24S4EB, EK-24S4EB, EK-24S10EB,
 // EK-B24S8E200A). Feldaufbau nach github.com/syssi/esphome-jk-bms (Apache-2.0).
 package neey
 
@@ -9,7 +9,7 @@ import (
 	"math"
 )
 
-// Lesebefehle. Schreibbefehle gibt es in dieser Version absichtlich nicht.
+// Lesebefehle. Schreiben geht nur ueber WriteRequest.
 const (
 	CmdDeviceInfo = 0x01
 	CmdCellInfo   = 0x02
@@ -194,13 +194,11 @@ func DecodeCells(f []byte, newLayout bool) (Cells, error) {
 
 // DecodeSettings entschluesselt einen Rahmen mit CmdSettings.
 func DecodeSettings(f []byte) (s Settings, newLayout bool, err error) {
-	types := []string{"Unbekannt", "NCM", "LFP", "LTO", "PbAc"}
-	buzzer := []string{"Unbekannt", "Aus", "Einmal", "Regelmäßig"}
 	switch len(f) {
 	case 100:
 		return Settings{
 			CellCount: int(f[8]), Trigger: f32(f, 9), MaxCurrent: f32(f, 13), SleepVoltage: f32(f, 17),
-			Enabled: f[21] != 0, Buzzer: lookup(buzzer, f[22]), BatteryType: lookup(types, f[23]),
+			Enabled: f[21] != 0, Buzzer: lookup(buzzerModes, f[22]), BatteryType: lookup(batteryTypes, f[23]),
 			Capacity: float64(binary.LittleEndian.Uint32(f[24:])), StartVoltage: f32(f, 28),
 			StopDiff: stopDiff(f32(f, 33)),
 		}, false, nil
@@ -208,7 +206,7 @@ func DecodeSettings(f []byte) (s Settings, newLayout bool, err error) {
 		return Settings{
 			CellCount: int(f[9]), Capacity: f32(f, 10), Trigger: f32(f, 14), SleepVoltage: f32(f, 22),
 			StartVoltage: f32(f, 26), MaxCurrent: f32(f, 30), Enabled: f[126] != 0,
-			Buzzer: lookup(buzzer, f[127]),
+			Buzzer: lookup(buzzerModes, f[127]),
 			// Die Kodierung des Akkutyps ist bei diesem Modell nicht gesichert.
 			BatteryType: fmt.Sprintf("Code %d", f[128]),
 		}, true, nil

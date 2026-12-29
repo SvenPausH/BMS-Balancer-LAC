@@ -1,7 +1,8 @@
 # BMS-Balancer-LAC
 
-BMS – Balancer Log and Configure: liest Akkus mit Gobel-RN150-BMS (RS485) und
-Neey-Balancer (Bluetooth) aus und zeigt alles auf einer Weboberfläche.
+BMS – Balancer Log and Configure: liest Akkus mit dem BMS Refinergy RN150 (RS485,
+auch in Akkus von Gobel Power) und Neey-Balancer (Bluetooth) aus, zeigt alles auf
+einer Weboberfläche und stellt die Balancer ein.
 
 ```
 RN150 ──RS485──┐
@@ -12,15 +13,15 @@ Neey ─Bluetooth┘
 Der ESP32 reicht nur Daten durch. Protokolle, Auswertung und Oberfläche stecken
 im Go-Programm.
 
-**Stand: Schritt 2, an BMS und Balancer nur lesen.** Das Go-Programm enthält keine
-Schreibbefehle für sie. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
+**Stand: Schritt 3.** Am BMS liest das Programm nur, es enthält dafür keine
+Schreibbefehle. Neey-Balancer lassen sich einstellen. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
 werden an echter Hardware gelesen.
 
 | Schritt | Inhalt | Stand |
 |---|---|---|
 | 1 | RN150 und Neey lesen und anzeigen | fertig |
 | 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
-| 3 | Neey einstellen | offen |
+| 3 | Neey einstellen | fertig, bisher nur mit Simulator getestet |
 | 4 | RN150 einstellen | offen |
 | 5 | weitere BMS | offen |
 
@@ -136,6 +137,21 @@ Unter „Einrichten“:
 
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
 speichert sie auf Wunsch als Textdatei. Bytes mit unklarer Bedeutung zeigt es roh an.
+
+### Neey-Balancer einstellen
+
+Unter „Neey-Einstellungen“ stehen die Werte jedes Balancers mit ihren Grenzen. So wird
+geschrieben:
+
+1. Werte ändern, „Änderungen prüfen“. Die Seite stellt alt und neu gegenüber.
+2. „Jetzt in den Balancer schreiben“. Das Programm liest den Balancer frisch aus und
+   bricht ab, wenn dort inzwischen etwas anderes steht. Es sichert die alten Werte,
+   schreibt nur die geänderten und liest danach zur Kontrolle neu.
+3. Das Ergebnis zeigt je Einstellung, was jetzt wirklich im Balancer steht.
+
+Die Sicherungen liegen in `data/neey-sicherungen.jsonl`. Die Seite kann sie wieder ins
+Formular laden. Beschreibbar sind GW-/EK-24S4EB und EK-24S10EB, andere Modelle zeigt das
+Programm nur an.
 
 ## 4. InfluxDB und MQTT
 

@@ -60,6 +60,10 @@ input, select { font: inherit; padding: .4rem .5rem; border: 1px solid var(--lin
 .row { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: end; margin: .7rem 0; }
 .row label { display: grid; gap: .2rem; font-size: .9rem; }
 .row label.short input { width: 7rem; }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: .8rem 1.2rem; margin: 1rem 0; }
+.fields label { display: grid; gap: .2rem; align-content: start; font-size: .9rem; }
+.backup { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; padding: .6rem 0; border-top: 1px solid var(--line); }
+.backup > div { flex: 1 1 300px; }
 [hidden] { display: none !important; }
 .login { max-width: 420px; margin: auto; }
 label.check { display: flex; gap: .5rem; align-items: center; margin: .5rem 0; }

@@ -7,6 +7,7 @@ let found = {neey: null, bms: null};
 let events = null;     // Protokoll, nur solange die Seite offen ist
 let loginNeeded = false; // ohne Anmeldung gibt es nichts zu sehen
 let access = null;     // bearbeiteter Passwortschutz
+let neey = null;       // bearbeitete Neey-Einstellungen
 let settings = null;   // gelesene BMS-Einstellungen {address, list}
 
 // Baut Elemente; Texte landen immer als Text, nie als HTML.
@@ -231,6 +232,128 @@ function saveSettings() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// ----------------------------------------------------------- Neey-Einstellungen
+
+const balancerName = (b) => {
+  const pack = b.pack === null ? '' : packName(b.pack);
+  return [b.name || 'Neey ' + b.mac, pack !== b.name && pack].filter(Boolean).join(', ');
+};
+const fieldText = (f, v) => f.options ? f.options[v] || 'Code ' + v : num(v, f.digits) + (f.unit ? ' ' + f.unit : '');
+const fieldChanged = (f) => Math.abs(neey.values[f.key] - neey.data.values[f.key]) > 1e-9;
+
+async function loadNeey(mac) {
+  const mine = neey = {mac, data: null, values: null, review: false, results: null, error: ''};
+  try {
+    const data = await api('GET', 'neey/' + encodeURIComponent(mac));
+    mine.data = data;
+    mine.values = {...data.values};
+  } catch (e) {
+    mine.error = e.message;
+  }
+  if (neey === mine && location.hash === '#neey') render(true);
+}
+
+function neeyResults(list) {
+  const failed = list.filter((r) => !r.ok);
+  return el('section', {className: 'card'}, el('h2', {}, 'Ergebnis'),
+    el('p', {className: failed.length ? 'alert' : ''}, !failed.length
+      ? 'Alle Änderungen sind geschrieben und wurden aus dem Balancer zurückgelesen.'
+      : failed.some((r) => !r.actual)
+        ? 'Das Zurücklesen ist fehlgeschlagen. Es ist nicht sicher, welche Werte im Balancer stehen. Bitte warte kurz, lade neu und vergleiche.'
+        : 'Nicht alle Änderungen sind angekommen. Unten steht, was jetzt im Balancer eingestellt ist.'),
+    el('div', {className: 'wide'}, el('table', {},
+      el('thead', {}, el('tr', {}, ['Einstellung', 'Vorher', 'Gewünscht', 'Jetzt im Balancer'].map((h) => el('th', {}, h)))),
+      el('tbody', {}, list.map((r) => el('tr', {}, el('td', {}, r.name), el('td', {}, r.old), el('td', {}, r.wanted),
+        el('td', {className: r.ok ? '' : 'bad'}, r.actual || 'unbekannt')))))));
+}
+
+function neeyReview() {
+  const changed = neey.data.fields.filter(fieldChanged);
+  return el('section', {className: 'card'}, el('h2', {}, 'Änderungen prüfen'),
+    el('p', {}, 'Diese Werte werden in den Balancer ' + balancerName(state.config.balancers.find((b) => b.mac === neey.mac)) + ' geschrieben:'),
+    el('div', {className: 'wide'}, el('table', {},
+      el('thead', {}, el('tr', {}, ['Einstellung', 'Bisher', 'Neu'].map((h) => el('th', {}, h)))),
+      el('tbody', {}, changed.map((f) => el('tr', {}, el('td', {}, f.name),
+        el('td', {}, fieldText(f, neey.data.values[f.key])), el('td', {}, el('strong', {}, fieldText(f, neey.values[f.key])))))))),
+    neey.values.cell_count !== neey.data.values.cell_count
+      ? el('p', {className: 'alert'}, 'Die Zellenzahl muss genau zu den angeschlossenen Zellen passen.') : null,
+    el('p', {className: 'muted'}, 'Vorher werden die bisherigen Werte gesichert, danach liest das Programm den Balancer zur Kontrolle neu aus. Das dauert bis zu einer Minute. Die Handy-App muss geschlossen sein.'),
+    el('div', {className: 'row'},
+      el('button', {className: 'main', onclick: (e) => {
+        const back = e.target.nextSibling;
+        back.disabled = true;
+        action(e.target, 'Wird geschrieben und zurückgelesen. Bitte warten …', async () => {
+          const mac = neey.mac;
+          const values = Object.fromEntries(changed.map((f) => [f.key, neey.values[f.key]]));
+          let results;
+          try {
+            results = await api('PUT', 'neey/' + encodeURIComponent(mac), {before: neey.data.values, values});
+          } finally {
+            back.disabled = false;
+          }
+          await refresh();
+          await loadNeey(mac);
+          if (neey) neey.results = results;
+          render(true);
+          return results.every((r) => r.ok) ? 'Geschrieben und geprüft.' : 'Bitte das Ergebnis ansehen.';
+        });
+      }}, 'Jetzt in den Balancer schreiben'),
+      el('button', {onclick: () => { neey.review = false; render(true); }}, 'Zurück')));
+}
+
+function viewNeey() {
+  if (state.access.level < 2) return viewLogin('Zum Konfigurieren ist ein Passwort nötig.');
+  const list = state.config.balancers;
+  if (!list.length) {
+    return [el('div', {className: 'card'}, el('h2', {}, 'Neey-Einstellungen'), el('p', {}, 'Es ist noch kein Balancer eingerichtet.'),
+      el('p', {}, el('a', {href: '#einrichten'}, 'Zur Einrichtung')))];
+  }
+  if (!neey || !list.some((b) => b.mac === neey.mac)) loadNeey(list[0].mac);
+  if (neey.review) return [el('div', {className: 'setup'}, neeyReview())];
+  const body = [];
+  if (neey.error) body.push(el('p', {className: 'alert'}, neey.error));
+  else if (!neey.data) body.push(el('p', {className: 'muted'}, 'Wird geladen …'));
+  else {
+    body.push(el('div', {className: 'fields'}, neey.data.fields.map((f) => {
+      if (f.options) {
+        return el('label', {}, f.name, el('select', {onchange: (e) => { neey.values[f.key] = Number(e.target.value); }},
+          f.options.map((text, i) => i >= f.min || i === neey.values[f.key]
+            ? el('option', {value: i, selected: i === neey.values[f.key], disabled: i < f.min}, text) : null)));
+      }
+      const range = `${num(f.min, f.digits)} bis ${num(f.max, f.digits)}${f.unit ? ' ' + f.unit : ''}`;
+      return el('label', {}, f.name, el('input', {type: 'number', min: f.min, max: f.max, step: 10 ** -f.digits, required: true,
+        value: neey.values[f.key].toFixed(f.digits), oninput: (e) => { neey.values[f.key] = e.target.valueAsNumber; }}),
+        el('span', {className: 'muted'}, range));
+    })));
+  }
+  const buttons = el('div', {className: 'row'},
+    neey.data && el('button', {className: 'main', type: 'submit'}, 'Änderungen prüfen'),
+    el('button', {type: 'button', onclick: () => loadNeey(neey.mac)}, 'Neu laden'));
+  const form = el('form', {className: 'card', onsubmit: (e) => {
+    e.preventDefault();
+    const changed = neey.data.fields.some(fieldChanged);
+    notice(changed ? '' : 'Du hast noch nichts geändert.');
+    neey.review = changed;
+    neey.results = changed ? null : neey.results;
+    render(true);
+  }}, el('h2', {}, 'Einstellungen im Neey-Balancer'),
+  el('div', {className: 'row'}, el('label', {}, 'Balancer', el('select', {onchange: (e) => { loadNeey(e.target.value); render(true); }},
+    list.map((b) => el('option', {value: b.mac, selected: b.mac === neey.mac}, balancerName(b)))))),
+  body, buttons);
+  const backups = neey.data && neey.data.backups.length ? el('section', {className: 'card'}, el('h2', {}, 'Gesicherte frühere Werte'),
+    el('p', {className: 'muted'}, 'Vor jedem Schreiben gesichert. „In das Formular laden“ schreibt noch nichts.'),
+    neey.data.backups.map((b) => el('div', {className: 'backup'},
+      el('div', {}, el('strong', {}, new Date(b.time).toLocaleString('de-DE')),
+        el('div', {className: 'muted'}, neey.data.fields.map((f) => f.name.replace(/ \(.*/, '') + ' ' + fieldText(f, b.values[f.key])).join(' · '))),
+      el('button', {onclick: () => {
+        for (const f of neey.data.fields) if (b.values[f.key] >= f.min) neey.values[f.key] = b.values[f.key];
+        notice('Werte vom ' + new Date(b.time).toLocaleString('de-DE') + ' stehen im Formular. Zum Schreiben auf „Änderungen prüfen“ klicken.');
+        render(true);
+        scrollTo(0, 0);
+      }}, 'In das Formular laden')))) : null;
+  return [el('div', {className: 'setup'}, neey.results && neeyResults(neey.results), form, backups)];
+}
+
 // ------------------------------------------------------------------ Einrichten
 
 const saveDraft = async () => {
@@ -359,7 +482,7 @@ function viewSetup() {
 
   const bmsPart = el('section', {className: 'card'}, el('h2', {}, '2. BMS am RS485'),
     el('p', {}, draft.driver
-      ? `Protokoll ${draft.driver === 'rn' ? 'Gobel RN (RN150)' : 'PACE V2.5'}, abgefragte Adressen: ${draft.addresses.map((a) => a === 255 ? 'alle gemeinsam' : a).join(', ')}`
+      ? `Protokoll ${draft.driver === 'rn' ? 'Refinergy RN (RN150)' : 'PACE V2.5'}, abgefragte Adressen: ${draft.addresses.map((a) => a === 255 ? 'alle gemeinsam' : a).join(', ')}`
       : 'Noch kein BMS eingerichtet.'),
     el('div', {className: 'row'}, el('button', {className: 'main', disabled: !state.config.gateway, onclick: (e) =>
       action(e.target, 'BMS wird gesucht. Das kann eine Minute dauern.', async () => {
@@ -445,7 +568,7 @@ function gatewayText() {
   return `ESP32 verbunden, Firmware ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm`;
 }
 
-const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#einrichten': viewSetup, '#protokoll': viewLog};
+const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#neey': viewNeey, '#einrichten': viewSetup, '#protokoll': viewLog};
 
 // Nur Akkus und Protokoll zeichnen sich laufend neu, sonst gingen Eingaben verloren.
 function render(force) {
@@ -463,7 +586,7 @@ function render(force) {
     a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('gateway').textContent = (state.demo ? 'Demo mit simulierten Geräten · ' : '') + gatewayText();
   $('gateway').className = state.gateway_error ? 'bad' : '';
-  $('footer').textContent = `Version ${state.version}. Diese Version liest nur, sie verändert nichts an BMS und Balancern.`;
+  $('footer').textContent = `Version ${state.version}. Am BMS liest diese Version nur. Neey-Balancer verändert sie nur, wenn du es ausdrücklich bestätigst.`;
   if (state.busy && running) notice(state.busy + ' …');
   if (page === '#akkus' || page === '#protokoll' || force) $('main').replaceChildren(...views[page]());
   const status = $('gateway-status');
@@ -509,12 +632,12 @@ async function tick() {
 
 $('logout').addEventListener('click', (e) => action(e.target, '', async () => {
   await api('POST', 'logout');
-  draft = access = null;
+  draft = access = neey = null;
   await refresh().catch(() => {});
   render(true);
 }));
 addEventListener('hashchange', () => {
-  draft = access = null;
+  draft = access = neey = null;
   notice('');
   render(true);
   if (location.hash === '#protokoll') refresh().then(() => render(true)).catch(() => {});

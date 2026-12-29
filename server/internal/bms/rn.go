@@ -10,12 +10,13 @@ import (
 	"time"
 )
 
-// RN ist das Gobel-Power-RN-Protokoll (RN150), binaer mit Kopf 37 45.
+// RN ist das Protokoll der BMS von Refinergy (RN150, verbaut von Gobel Power),
+// binaer mit Kopf 37 45.
 // Quelle: github.com/fancyui/Gobel-Power-RN-BMS-RS485-ModBus
 type RN struct{}
 
 func (RN) ID() string   { return "rn" }
-func (RN) Name() string { return "Gobel RN (RN150)" }
+func (RN) Name() string { return "Refinergy RN (RN150)" }
 
 // Addresses sind 0 (einzelner Akku, so in der Gobel-Software) bis 16, dazu
 // 0xFF: alle Akkus antworten gesammelt.

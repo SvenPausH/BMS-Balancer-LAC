@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -36,6 +37,7 @@ type BalancerState struct {
 
 	newLayout  bool
 	settingsAt time.Time
+	raw        string // Einstellungsrahmen, fuer die Sicherung
 }
 
 // State ist alles, was die Oberflaeche anzeigt.
@@ -345,6 +347,11 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		}
 		a.mu.Lock()
 		if a.generation == gen {
+			// Wurde waehrenddessen geschrieben, gelten dessen Einstellungen.
+			if latest := a.balancers[ref.MAC]; latest.settingsAt.After(state.settingsAt) {
+				state.Info, state.Settings, state.settingsAt = latest.Info, latest.Settings, latest.settingsAt
+				state.newLayout, state.raw = latest.newLayout, latest.raw
+			}
 			a.balancers[ref.MAC] = &state
 		}
 		a.mu.Unlock()
@@ -399,22 +406,9 @@ func readNeey(ctx context.Context, ble *gateway.BLE, ref BalancerRef, state *Bal
 	return ble.Session(ctx, ref.MAC, ref.Type, func(s *gateway.Session) error {
 		// Einstellungen aendern sich selten: beim ersten Mal und alle 10 Minuten.
 		if state.Settings == nil || time.Since(state.settingsAt) > 10*time.Minute {
-			f, err := askNeey(s, neey.CmdDeviceInfo)
-			if err != nil {
-				return fmt.Errorf("Geräteinfo: %w", err)
-			}
-			info, err := neey.DecodeInfo(f)
-			if err != nil {
+			if err := readNeeySettings(s, state); err != nil {
 				return err
 			}
-			if f, err = askNeey(s, neey.CmdSettings); err != nil {
-				return fmt.Errorf("Einstellungen: %w", err)
-			}
-			settings, newLayout, err := neey.DecodeSettings(f)
-			if err != nil {
-				return err
-			}
-			state.Info, state.Settings, state.newLayout, state.settingsAt = &info, &settings, newLayout, time.Now()
 		}
 		f, err := askNeey(s, neey.CmdCellInfo)
 		if err != nil {
@@ -430,16 +424,41 @@ func readNeey(ctx context.Context, ble *gateway.BLE, ref BalancerRef, state *Bal
 	})
 }
 
+func readNeeySettings(s *gateway.Session, state *BalancerState) error {
+	f, err := askNeey(s, neey.CmdDeviceInfo)
+	if err != nil {
+		return fmt.Errorf("Geräteinfo: %w", err)
+	}
+	info, err := neey.DecodeInfo(f)
+	if err != nil {
+		return err
+	}
+	if f, err = askNeey(s, neey.CmdSettings); err != nil {
+		return fmt.Errorf("Einstellungen: %w", err)
+	}
+	settings, newLayout, err := neey.DecodeSettings(f)
+	if err != nil {
+		return err
+	}
+	state.Info, state.Settings, state.newLayout, state.settingsAt = &info, &settings, newLayout, time.Now()
+	state.raw = hex.EncodeToString(f)
+	return nil
+}
+
 func askNeey(s *gateway.Session, command byte) ([]byte, error) {
 	req, err := neey.Request(command)
 	if err != nil {
 		return nil, err
 	}
+	return exchangeNeey(s, req, func(f []byte) bool { return f[4] == command })
+}
+
+func exchangeNeey(s *gateway.Session, req []byte, wanted func([]byte) bool) ([]byte, error) {
 	var assembler neey.Assembler
 	var found []byte
-	err = s.Exchange(req, 6*time.Second, func(chunk []byte) bool {
+	err := s.Exchange(req, 6*time.Second, func(chunk []byte) bool {
 		for _, f := range assembler.Add(chunk) {
-			if f[4] == command {
+			if wanted(f) {
 				found = f
 			}
 		}

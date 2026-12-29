@@ -27,10 +27,12 @@ type Gateway struct {
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
 	Noisy              atomic.Bool  // Akkus reden wie am echten Bus dazwischen
+	NeeyFault          atomic.Int32 // 1: quittiert, speichert aber nicht; 2: antwortet beim Schreiben nicht; 3: trennt nach dem ersten Schreiben
 	started            time.Time
 	listeners          []net.Listener
 	mu                 sync.Mutex
 	conns              []net.Conn
+	neeySettings       map[int][]byte // geschriebene Einstellungen je Balancer
 }
 
 // Start oeffnet die beiden Ports auf 127.0.0.1.
@@ -333,11 +335,24 @@ func (g *Gateway) serveBLE(c net.Conn) {
 				fmt.Fprint(c, "ERR nicht verbunden\n")
 				continue
 			}
-			if req[3] != 1 {
+			var f []byte
+			if req[3] == 1 {
+				f = g.neeyFrame(connected, req[4])
+			} else {
 				g.Writes.Add(1)
-				continue
+				fault := g.NeeyFault.Load()
+				if fault == 2 || !g.writeNeey(connected, req, fault != 1) {
+					continue
+				}
+				if fault == 3 {
+					connected = 0
+					fmt.Fprint(c, "DISCONNECTED\n")
+					continue
+				}
+				f = make([]byte, 20)
+				copy(f, []byte{0x55, 0xAA, 0x11, 0, 5, req[5], 20})
+				f = finish(f)
 			}
-			f := neeyFrame(connected, req[4])
 			for len(f) > 0 {
 				n := min(20, len(f))
 				fmt.Fprintf(c, "RX %x\n", f[:n])
@@ -347,7 +362,47 @@ func (g *Gateway) serveBLE(c net.Conn) {
 	}
 }
 
-func neeyFrame(pack int, cmd byte) []byte {
+// neeyRegisters nennt je Register die Stelle im Einstellungsrahmen und die Laenge.
+var neeyRegisters = map[byte][2]int{0x01: {8, 1}, 0x02: {9, 4}, 0x03: {13, 4}, 0x04: {17, 4}, 0x0D: {21, 1},
+	0x14: {22, 1}, 0x15: {23, 1}, 0x16: {24, 4}, 0x17: {28, 4}, 0x1A: {33, 4}}
+
+func (g *Gateway) writeNeey(pack int, req []byte, keep bool) bool {
+	reg, ok := neeyRegisters[req[5]]
+	if want := finish(append([]byte(nil), req...)); !ok || req[4] != 5 || want[18] != req[18] || req[19] != 0xFF {
+		return false
+	}
+	f := g.neeyFrame(pack, 4)
+	if keep {
+		copy(f[reg[0]:], req[8:8+reg[1]])
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.neeySettings == nil {
+		g.neeySettings = map[int][]byte{}
+	}
+	g.neeySettings[pack] = finish(f)
+	return true
+}
+
+// finish setzt Pruefsumme und Endzeichen.
+func finish(f []byte) []byte {
+	var sum byte
+	for _, v := range f[:len(f)-2] {
+		sum += v
+	}
+	f[len(f)-2], f[len(f)-1] = sum, 0xFF
+	return f
+}
+
+func (g *Gateway) neeyFrame(pack int, cmd byte) []byte {
+	if cmd == 4 {
+		g.mu.Lock()
+		saved := append([]byte(nil), g.neeySettings[pack]...)
+		g.mu.Unlock()
+		if len(saved) > 0 {
+			return saved
+		}
+	}
 	le := binary.LittleEndian
 	n := 100
 	if cmd == 2 {
@@ -388,13 +443,11 @@ func neeyFrame(pack int, cmd byte) []byte {
 		f[21], f[22], f[23] = 1, 1, 2
 		le.PutUint32(f[24:], 280)
 		put(28, 3.4)
+		if pack%2 == 0 { // neuere Geraete kennen auch die Stoppdifferenz
+			put(33, 0.003)
+		}
 	}
-	var sum byte
-	for _, v := range f[:n-2] {
-		sum += v
-	}
-	f[n-2], f[n-1] = sum, 0xFF
-	return f
+	return finish(f)
 }
 
 // simSettings sind uebliche Einstellungen eines RN150.

@@ -80,6 +80,7 @@ func (a *App) Handler() http.Handler {
 		v, err := a.ReadSettings(r.Context(), address)
 		reply(w, v, err)
 	})
+	a.neeyRoutes(mux)
 	a.accessRoutes(mux)
 	return a.guard(mux)
 }
