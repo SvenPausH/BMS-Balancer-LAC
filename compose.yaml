@@ -1,6 +1,9 @@
+# Fester Name, damit die Daten auch beim Start aus einem anderen Ordner dieselben sind.
+name: bms-balancer-lac
+
 services:
   bms-balancer:
-    build: ./server
+    image: ghcr.io/svenpaush/bms-balancer-lac:latest
     restart: unless-stopped
     environment:
       TZ: Europe/Berlin

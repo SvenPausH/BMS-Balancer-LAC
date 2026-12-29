@@ -1,0 +1,112 @@
+name: Release
+
+# Steht auf main eine neue Versionsnummer in server/main.go, werden der Container und ein
+# Release mit den Programmen für Linux veröffentlicht. Sonst wird nur gebaut und getestet.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(packaging/version.sh)
+          # Eigener Schritt, damit ein Fehler von gh nicht als "neue Version" durchgeht.
+          tags=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          publish=false
+          if [ "$GITHUB_REF" = refs/heads/main ] && ! grep -qxF "v$version" <<< "$tags"; then
+            publish=true
+          fi
+          printf 'version=%s\npublish=%s\n' "$version" "$publish" | tee -a "$GITHUB_OUTPUT"
+      - run: go vet ./...
+        working-directory: server
+      - run: go test ./...
+        working-directory: server
+      - run: packaging/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        if: needs.build.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # Provenance und Build-Protokoll enthalten das GitHub-Ereignis samt E-Mail-Adresse
+      # dessen, der gepusht hat. Beides bleibt deshalb aus.
+      - uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          provenance: false
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: ${{ needs.build.outputs.publish == 'true' }}
+          tags: |
+            ghcr.io/svenpaush/bms-balancer-lac:latest
+            ghcr.io/svenpaush/bms-balancer-lac:${{ needs.build.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.build.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+  release:
+    if: needs.build.outputs.publish == 'true'
+    needs: [build, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if prev=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null); then
+            git log --format='- %s' "$prev..HEAD" > notes.md
+          else
+            echo 'Erstes Release auf GitHub.' > notes.md
+          fi
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" \
+            --title "BMS-Balancer-LAC $VERSION" --notes-file notes.md

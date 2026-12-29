@@ -55,19 +55,21 @@ klein angezeigt werden. Alle Treiber senden nur Lesebefehle.
 
 ## Erst einmal ohne Hardware ansehen
 
-Das fertige Programm für Linux herunterladen. Welches passt, zeigt `uname -m`:
+Das fertige Programm für Linux aus dem [neuesten Release](https://github.com/SvenPausH/BMS-Balancer-LAC/releases/latest)
+herunterladen. Welches passt, zeigt `uname -m`:
 
 | `uname -m` | Datei |
 |---|---|
-| `x86_64` (normaler PC) | `bms-balancer-linux-amd64` |
-| `aarch64` (Raspberry Pi, 64 Bit) | `bms-balancer-linux-arm64` |
-| `armv7l` (Raspberry Pi, 32 Bit) | `bms-balancer-linux-armv7` |
+| `x86_64` (normaler PC) | `bms-balancer-linux-amd64.tar.gz` |
+| `aarch64` (Raspberry Pi, 64 Bit) | `bms-balancer-linux-arm64.tar.gz` |
+| `armv7l` (Raspberry Pi, 32 Bit) | `bms-balancer-linux-armv7.tar.gz` |
 
 Im Ordner mit der Datei:
 
 ```
-chmod +x bms-balancer-linux-amd64
-./bms-balancer-linux-amd64 -demo 4
+tar xzf bms-balancer-linux-amd64.tar.gz
+cd bms-balancer-linux-amd64
+./bms-balancer -demo 4
 ```
 
 Danach http://localhost:8080 öffnen. Die Demo simuliert vier Akkus mit Balancern.
@@ -144,11 +146,51 @@ WLAN. Taster IO0 sechs Sekunden halten löscht alle Einstellungen.
 
 ## 2. Go-Programm starten
 
-**Als einzelnes Programm:** dieselbe Datei wie oben ohne `-demo` starten, zum Beispiel
-`./bms-balancer-linux-amd64`. Die Einstellungen liegen im Unterordner `data` des
-Ordners, aus dem du startest.
+### Mit Docker
 
-**Mit Docker** (läuft nach einem Neustart des Rechners von selbst wieder): im Hauptordner `docker compose up -d --build`.
+Der fertige Container liegt bei GitHub, für PC und Raspberry Pi (64 und 32 Bit). Die Datei
+[compose.yaml](compose.yaml) in einen eigenen Ordner legen und dort starten:
+
+```
+docker compose up -d
+```
+
+Nach einem Neustart des Rechners läuft er von selbst wieder. **Aktualisieren**, im selben
+Ordner:
+
+```
+docker compose pull
+docker compose up -d
+```
+
+Einstellungen, Protokoll und Sicherungen liegen im Volume `bms-balancer-lac_bms-data` und
+bleiben dabei erhalten. Nur `docker compose down -v` löscht sie. Wer bei einer bestimmten
+Version bleiben will, ersetzt in `compose.yaml` das `latest` durch deren Nummer.
+
+**Solange das Repository privat ist,** muss sich Docker einmal bei GitHub anmelden:
+
+1. Ein [Token erstellen](https://github.com/settings/tokens/new?scopes=read:packages&description=bms-balancer):
+   „classic“, nur mit dem Recht `read:packages`.
+2. `docker login ghcr.io -u DEIN-GITHUB-NAME` aufrufen und das Token als Passwort eingeben.
+   Wer `docker` mit `sudo` benutzt, braucht es auch hier.
+
+Läuft das Token ab, die beiden Schritte wiederholen.
+
+**Vom einzelnen Programm zu Docker wechseln:** das Programm beenden und aus dem Ordner, in
+dem `data` und `compose.yaml` liegen, die Einstellungen übernehmen:
+
+```
+docker compose create
+docker compose cp data/. bms-balancer:/data
+docker compose up -d
+```
+
+### Als einzelnes Programm
+
+Dieselbe Datei wie oben ohne `-demo` starten: `./bms-balancer`. Die Einstellungen liegen im
+Unterordner `data` des Ordners, aus dem du startest. Zum Aktualisieren das Programm beenden,
+die Datei `bms-balancer` durch die aus dem [neuesten Release](https://github.com/SvenPausH/BMS-Balancer-LAC/releases/latest)
+ersetzen und wieder starten. Der Ordner `data` bleibt, wie er ist.
 
 Die Oberfläche läuft auf Port 8080. Sie ist nicht verschlüsselt und gehört nur ins
 Heimnetz, nicht ins Internet. Passwörter dafür: siehe „Passwortschutz“.
@@ -294,7 +336,7 @@ mit einem Passwort schützen, auch mit verschiedenen. Das Passwort zum Konfiguri
 erlaubt auch das Ansehen. Ist nur das Ansehen geschützt, darf jeder Angemeldete auch
 konfigurieren. Gespeichert werden nur Prüfwerte (PBKDF2). Passwort vergessen: das
 Programm beenden, einmal mit `-reset-password` starten (und demselben `-data`, falls
-verwendet), danach normal starten. Mit Docker im Hauptordner:
+verwendet), danach normal starten. Mit Docker im Ordner mit der `compose.yaml`:
 
 ```
 docker compose run --rm bms-balancer -reset-password
@@ -385,6 +427,12 @@ und liegt nur im Arbeitsspeicher. Nach einem Neustart des Programms ist sie weg.
 ```
 cd server && go vet ./... && go test ./...
 ```
+
+Container selbst bauen: `docker build -t ghcr.io/svenpaush/bms-balancer-lac:latest .`
+
+**Neue Version veröffentlichen:** die Nummer in `server/main.go` erhöhen und auf `main`
+bringen. GitHub testet dann, baut den Container und legt das Release samt Tag an
+(`.github/workflows/release.yml`). Änderungen ohne neue Nummer werden nur getestet.
 
 Ein neues BMS ist eine Datei in `server/internal/bms`, die `Driver` erfüllt, und
 ein Eintrag in `Drivers`. Quellen und Lizenzen: [LIZENZEN.md](LIZENZEN.md).
