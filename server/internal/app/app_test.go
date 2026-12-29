@@ -158,7 +158,7 @@ func TestFindsSinglePackAtAddressZero(t *testing.T) {
 	if err := a.SetConfig(Config{Gateway: "127.0.0.1", RS485TimeoMS: 100}); err != nil {
 		t.Fatal(err)
 	}
-	f, err := a.FindBMS(context.Background())
+	f, err := a.FindBMS(context.Background(), "")
 	if err != nil || len(f.Addresses) != 1 || f.Addresses[0] != 0 || len(f.Packs) != 1 || f.Packs[0] != 0 {
 		t.Fatal(f, err)
 	}

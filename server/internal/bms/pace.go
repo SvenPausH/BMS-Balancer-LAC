@@ -13,7 +13,9 @@ import (
 type PACE struct{}
 
 func (PACE) ID() string   { return "pace" }
-func (PACE) Name() string { return "PACE V2.5 (PC200)" }
+func (PACE) Name() string { return "PACE PC200 (V2.5)" }
+func (PACE) Baud() int    { return 9600 }
+func (PACE) Tested() bool { return false }
 func (PACE) Addresses() []int {
 	a := make([]int, 17)
 	for i := range a {

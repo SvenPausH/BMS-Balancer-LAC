@@ -17,6 +17,8 @@ type RN struct{}
 
 func (RN) ID() string   { return "rn" }
 func (RN) Name() string { return "Refinergy RN (RN150)" }
+func (RN) Baud() int    { return 9600 }
+func (RN) Tested() bool { return true }
 
 // Addresses sind 0 (einzelner Akku, so in der Gobel-Software) bis 16, dazu
 // 0xFF: alle Akkus antworten gesammelt.

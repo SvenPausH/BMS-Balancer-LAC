@@ -46,6 +46,7 @@ type State struct {
 	Demo        bool              `json:"demo"`
 	Version     string            `json:"version"`
 	Config      Config            `json:"config"`
+	Drivers     []DriverInfo      `json:"drivers"`
 	Paused      bool              `json:"paused"`
 	Busy        string            `json:"busy"`
 	Gateway     map[string]string `json:"gateway"`
@@ -56,6 +57,23 @@ type State struct {
 	Influx      OutputState       `json:"influx"`
 	MQTT        OutputState       `json:"mqtt"`
 }
+
+// DriverInfo beschreibt ein BMS-Protokoll fuer die Auswahl.
+type DriverInfo struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Baud   int    `json:"baud"`
+	Tested bool   `json:"tested"`
+	Auto   bool   `json:"auto"` // wird ohne Auswahl mit gesucht
+}
+
+var driverInfos = func() []DriverInfo {
+	var out []DriverInfo
+	for _, d := range bms.Drivers {
+		out = append(out, DriverInfo{d.ID(), d.Name(), d.Baud(), d.Tested(), slices.Contains(bms.AutoDrivers, d)})
+	}
+	return out
+}()
 
 // App haelt Verbindungen und Messwerte.
 type App struct {
@@ -228,7 +246,7 @@ func (a *App) snapshot() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := State{
-		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Paused: a.paused, Busy: a.busy,
+		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Busy: a.busy,
 		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
 		Packs: []PackState{}, BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
 	}
@@ -508,12 +526,22 @@ type Found struct {
 	Packs     []int  `json:"packs"`
 }
 
-// FindBMS probiert alle Protokolle und Adressen durch.
-func (a *App) FindBMS(ctx context.Context) (Found, error) {
+// FindBMS probiert alle Adressen durch: mit dem Protokoll driverID oder, wenn
+// es leer ist, mit denen aus bms.AutoDrivers.
+func (a *App) FindBMS(ctx context.Context, driverID string) (Found, error) {
 	var result Found
+	drivers := bms.AutoDrivers
+	if driverID != "" {
+		d := bms.ByID(driverID)
+		if d == nil {
+			return result, fmt.Errorf("BMS-Protokoll %q ist unbekannt", driverID)
+		}
+		drivers = []bms.Driver{d}
+	}
+	hint := fmt.Sprintf("Bitte Verkabelung (A/B), Pins und Baudrate (%d) im ESP32 prüfen", drivers[0].Baud())
 	err := a.exclusive("BMS-Suche", func(_ Config, bus *gateway.RS485) error {
 		var last error
-		for _, d := range bms.Drivers {
+		for _, d := range drivers {
 			seen := map[int]bool{}
 			f := Found{Driver: d.ID(), Name: d.Name()}
 			for _, address := range d.Addresses() {
@@ -546,9 +574,9 @@ func (a *App) FindBMS(ctx context.Context) (Found, error) {
 			}
 		}
 		if last != nil {
-			return fmt.Errorf("kein BMS erkannt. Letzter Fehler: %w", last)
+			return fmt.Errorf("kein BMS erkannt. Letzter Fehler: %w. %s", last, hint)
 		}
-		return errors.New("kein BMS hat geantwortet. Bitte Verkabelung (A/B), Pins und Baudrate prüfen")
+		return errors.New("kein BMS hat geantwortet. " + hint)
 	})
 	return result, err
 }

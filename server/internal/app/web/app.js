@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;      // letzter Stand vom Server
 let draft = null;      // bearbeitete Einrichtung
 let found = {neey: null, bms: null};
+let searchFor = null;  // zum Suchen gewähltes BMS-Protokoll, '' = automatisch
 let events = null;     // Protokoll, nur solange die Seite offen ist
 let loginNeeded = false; // ohne Anmeldung gibt es nichts zu sehen
 let access = null;     // bearbeiteter Passwortschutz
@@ -131,6 +132,15 @@ function balancerPart(b) {
   return parts;
 }
 
+const driverInfo = (id) => state.drivers.find((d) => d.id === id);
+
+// Manche BMS nennen nur einen Teil der Kapazitätswerte; 0 heißt unbekannt.
+function capacity(p) {
+  const full = p.full_ah > 0 ? ` von ${num(p.full_ah, 1)}` : '';
+  const design = p.design_ah > 0 ? ` (Nennwert ${num(p.design_ah, 0)} Ah)` : '';
+  return full || p.remaining_ah > 0 ? `${num(p.remaining_ah, 1)}${full} Ah${design}` : '–';
+}
+
 // Fasst "Zellen 1", "Zellen 2" ... zu einer Zeile zusammen.
 function temperatures(temps) {
   const groups = new Map();
@@ -162,10 +172,11 @@ function packCard(p) {
       p.protections && el('p', {className: 'alert'}, 'Schutz aktiv: ' + p.protections.join(', ')),
       p.warnings && el('p', {className: 'alert'}, 'Warnung: ' + p.warnings.join(', ')),
       el('dl', {},
-        row('Kapazität', `${num(p.remaining_ah, 1)} von ${num(p.full_ah, 1)} Ah (Nennwert ${num(p.design_ah, 0)} Ah)`),
+        row('Kapazität', capacity(p)),
         p.soh !== null && row('Zustand (SOH)', num(p.soh, 0) + ' %'),
         row('Zyklen', String(p.cycles)),
         row('Laden / Entladen', onoff(p.charge_mos) + ' / ' + onoff(p.discharge_mos)),
+        p.balancer_active !== undefined && row('Ausgleich im BMS', p.balancer_active ? 'läuft' : 'ruht'),
         p.max_charge_a !== null && row('Erlaubter Strom', `Laden ${num(p.max_charge_a, 0)} A, Entladen ${num(p.max_discharge_a, 0)} A`),
         p.temps && row('Temperaturen', temperatures(p.temps)))),
     cellTable(p.cells, neey ? neey.cells : null, p.balancing || []),
@@ -180,6 +191,10 @@ function viewPacks() {
   }
   const errors = Object.entries(state.bms_errors).map(([a, text]) =>
     el('p', {className: 'alert'}, `BMS-Adresse ${a}: ${text}`));
+  const driver = driverInfo(state.config.driver);
+  if (driver && !driver.tested && state.packs.length) {
+    errors.push(el('p', {className: 'alert'}, `${driver.name} ist noch an keinem echten BMS getestet. Bitte vergleiche die Werte mit der App oder Software des Herstellers.`));
+  }
   const packs = state.packs.map(packCard);
   const shown = new Set(state.packs.map((p) => p.address));
   const loose = state.balancers.filter((b) => {
@@ -480,13 +495,22 @@ function viewSetup() {
       el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern')),
     el('p', {id: 'gateway-status', role: 'status'}));
 
+  const current = driverInfo(draft.driver);
+  if (searchFor === null) searchFor = current && !current.auto ? current.id : '';
+  const wanted = driverInfo(searchFor);
+  const auto = state.drivers.filter((d) => d.auto);
   const bmsPart = el('section', {className: 'card'}, el('h2', {}, '2. BMS am RS485'),
     el('p', {}, draft.driver
-      ? `Protokoll ${draft.driver === 'rn' ? 'Refinergy RN (RN150)' : 'PACE V2.5'}, abgefragte Adressen: ${draft.addresses.map((a) => a === 255 ? 'alle gemeinsam' : a).join(', ')}`
+      ? `Protokoll ${current.name}${current.tested ? '' : ' (ungetestet)'}, abgefragte Adressen: ${draft.addresses.map((a) => a === 255 ? 'alle gemeinsam' : a).join(', ')}`
       : 'Noch kein BMS eingerichtet.'),
+    el('div', {className: 'row'}, el('label', {}, 'BMS-Typ', el('select', {id: 'bms-type', onchange: (e) => { searchFor = e.target.value; render(true); }},
+      el('option', {value: '', selected: !wanted}, 'Automatisch (RN150, PACE PC200)'),
+      state.drivers.map((d) => el('option', {value: d.id, selected: d.id === searchFor}, d.name + (d.tested ? '' : ' (ungetestet)')))))),
+    el('p', {className: 'muted'}, `Der ESP32 muss dafür auf ${(wanted || auto[0]).baud} Baud stehen (Webseite des ESP32, „Einstellungen und Update“).`,
+      wanted && !wanted.tested ? ' Dieses Protokoll ist nur mit Beispieldaten geprüft, noch nicht an einem echten BMS. Es liest nur und verstellt nichts.' : ''),
     el('div', {className: 'row'}, el('button', {className: 'main', disabled: !state.config.gateway, onclick: (e) =>
       action(e.target, 'BMS wird gesucht. Das kann eine Minute dauern.', async () => {
-        found.bms = await api('POST', 'find-bms');
+        found.bms = await api('POST', 'find-bms' + (searchFor ? '?driver=' + encodeURIComponent(searchFor) : ''));
         draft.driver = found.bms.driver;
         draft.addresses = found.bms.addresses;
         await saveDraft();
@@ -632,12 +656,12 @@ async function tick() {
 
 $('logout').addEventListener('click', (e) => action(e.target, '', async () => {
   await api('POST', 'logout');
-  draft = access = neey = null;
+  draft = access = neey = searchFor = null;
   await refresh().catch(() => {});
   render(true);
 }));
 addEventListener('hashchange', () => {
-  draft = access = neey = null;
+  draft = access = neey = searchFor = null;
   notice('');
   render(true);
   if (location.hash === '#protokoll') refresh().then(() => render(true)).catch(() => {});

@@ -13,7 +13,7 @@ Neey ─Bluetooth┘
 Der ESP32 reicht nur Daten durch. Protokolle, Auswertung und Oberfläche stecken
 im Go-Programm.
 
-**Stand: Schritt 3.** Am BMS liest das Programm nur, es enthält dafür keine
+**Stand: Schritt 3, dazu Schritt 5.** Am BMS liest das Programm nur, es enthält dafür keine
 Schreibbefehle. Neey-Balancer lassen sich einstellen. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
 werden an echter Hardware gelesen.
 
@@ -23,7 +23,29 @@ werden an echter Hardware gelesen.
 | 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
 | 3 | Neey einstellen | fertig, bisher nur mit Simulator getestet |
 | 4 | RN150 einstellen | offen |
-| 5 | weitere BMS | offen |
+| 5 | weitere BMS | nur lesen, mit Beispieldaten geprüft, an keinem echten BMS getestet |
+
+## Unterstützte BMS
+
+| BMS | Baudrate im ESP32 | Adressen | Stand |
+|---|---|---|---|
+| Refinergy RN (RN150) | 9600 | 0 bis 16 | an echter Hardware bestätigt |
+| PACE PC200 (V2.5) | 9600 | 0 bis 16 | ungetestet |
+| JBD (Jiabaida) | 9600 | keine, nur ein BMS am Bus | ungetestet |
+| JK | 115200 | keine, nur ein BMS am Bus | ungetestet |
+| JK Inverter (PB-Reihe) | 115200 | 1 bis 15 | ungetestet |
+| Seplos (V2) | 19200 | 0 bis 15 | ungetestet |
+| Seplos V3 | 19200 | 0 bis 15 | ungetestet |
+| DALY | 9600 | nur das erste BMS | ungetestet |
+| Sylcin | 9600 | 1 bis 15 | ungetestet |
+
+„Ungetestet“ heißt: Das Programm rechnet Mitschnitte oder Beispiele aus den
+Beschreibungen richtig um, lief aber noch an keinem echten BMS dieses Typs. Für DALY
+und JK Inverter gab es nicht einmal einen Mitschnitt, dort sind auch die Prüfdaten
+nachgebaut. Vergleiche die Werte deshalb zuerst mit der App des Herstellers. Bekannte
+offene Punkte: Bei JK deuten zwei Quellen einige Warnungen verschieden, dann stehen
+beide Bedeutungen da. Bei Seplos V3 ab 300 A könnte der Strom um den Faktor 10 zu
+klein angezeigt werden. Alle Treiber senden nur Lesebefehle.
 
 ## Erst einmal ohne Hardware ansehen
 
@@ -130,7 +152,9 @@ Heimnetz, nicht ins Internet. Passwörter dafür: siehe „Passwortschutz“.
 Unter „Einrichten“:
 
 1. IP-Adresse des ESP32 speichern.
-2. **BMS suchen.** Das Programm probiert zwei Protokolle und alle Adressen durch.
+2. **BMS suchen.** Ohne Auswahl probiert das Programm RN150 und PACE PC200 mit allen
+   Adressen durch. Andere BMS vorher unter „BMS-Typ“ wählen und auf der Webseite des
+   ESP32 („Einstellungen und Update“) die passende Baudrate einstellen.
 3. **Balancer suchen**, übernehmen und dem passenden Akku zuordnen. Die Handy-App
    muss dabei geschlossen sein.
 4. Alles speichern.

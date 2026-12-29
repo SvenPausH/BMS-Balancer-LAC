@@ -17,24 +17,27 @@ type Bus interface {
 
 // Pack sind die Messwerte eines Akkus.
 type Pack struct {
-	Address     int       `json:"address"`
-	Voltage     float64   `json:"voltage"`      // V
-	Current     float64   `json:"current"`      // A, mit Vorzeichen des BMS
-	SOC         float64   `json:"soc"`          // %
-	SOH         *float64  `json:"soh"`          // %
-	Remaining   float64   `json:"remaining_ah"` // Ah
-	Full        float64   `json:"full_ah"`
-	Design      float64   `json:"design_ah"`
-	Cycles      int       `json:"cycles"`
-	Cells       []float64 `json:"cells"` // V
-	Temps       []Temp    `json:"temps"`
-	ChargeMOS   *bool     `json:"charge_mos"`
-	DischMOS    *bool     `json:"discharge_mos"`
-	MaxCharge   *float64  `json:"max_charge_a"`
-	MaxDisch    *float64  `json:"max_discharge_a"`
-	Balancing   []int     `json:"balancing"` // Zellnummern ab 1
-	Protections []string  `json:"protections"`
-	Warnings    []string  `json:"warnings"`
+	Address   int       `json:"address"`
+	Voltage   float64   `json:"voltage"`      // V
+	Current   float64   `json:"current"`      // A, mit Vorzeichen des BMS
+	SOC       float64   `json:"soc"`          // %
+	SOH       *float64  `json:"soh"`          // %
+	Remaining float64   `json:"remaining_ah"` // Ah
+	Full      float64   `json:"full_ah"`
+	Design    float64   `json:"design_ah"`
+	Cycles    int       `json:"cycles"`
+	Cells     []float64 `json:"cells"` // V
+	Temps     []Temp    `json:"temps"`
+	ChargeMOS *bool     `json:"charge_mos"`
+	DischMOS  *bool     `json:"discharge_mos"`
+	MaxCharge *float64  `json:"max_charge_a"`
+	MaxDisch  *float64  `json:"max_discharge_a"`
+	Balancing []int     `json:"balancing"` // Zellnummern ab 1
+	// Manche BMS melden nur, ob sie gerade ausgleichen, nicht welche Zellen.
+	BalancerActive *bool `json:"balancer_active,omitempty"`
+
+	Protections []string `json:"protections"`
+	Warnings    []string `json:"warnings"`
 }
 
 // Temp ist ein benannter Temperaturfuehler in Grad Celsius.
@@ -63,13 +66,19 @@ type Value struct {
 type Driver interface {
 	ID() string
 	Name() string
+	Baud() int    // noetige Einstellung im ESP32
+	Tested() bool // an echter Hardware bestaetigt
 	Addresses() []int
 	Read(ctx context.Context, bus Bus, address int) ([]Pack, error)
 	ReadSettings(ctx context.Context, bus Bus, address int) []Setting
 }
 
-// Drivers sind alle bekannten Protokolle in der Reihenfolge der Suche.
-var Drivers = []Driver{RN{}, PACE{}}
+// Drivers sind alle bekannten Protokolle.
+var Drivers = []Driver{RN{}, PACE{}, JBD{}, JK{}, JKInverter{}, Seplos{}, SeplosV3{}, Daly{}, Sylcin{}}
+
+// AutoDrivers probiert die Suche der Reihe nach durch, wenn kein BMS ausgewaehlt
+// ist. Die anderen brauchen meist eine andere Baudrate und kosten nur Zeit.
+var AutoDrivers = []Driver{RN{}, PACE{}}
 
 // ByID liefert den Treiber mit der Kennung id oder nil.
 func ByID(id string) Driver {
@@ -120,6 +129,25 @@ func round(v float64, digits int) float64 {
 		return float64(int64(v*p-0.5)) / p
 	}
 	return float64(int64(v*p+0.5)) / p
+}
+
+func addressRange(first, last int) []int {
+	var out []int
+	for a := first; a <= last; a++ {
+		out = append(out, a)
+	}
+	return out
+}
+
+// bitNumbers liefert die Nummern der gesetzten Bits, ab 1 gezaehlt.
+func bitNumbers(bits uint64, count int) []int {
+	var out []int
+	for i := 0; i < count; i++ {
+		if bits&(1<<i) != 0 {
+			out = append(out, i+1)
+		}
+	}
+	return out
 }
 
 func bitNames(value byte, names [8]string) []string {
