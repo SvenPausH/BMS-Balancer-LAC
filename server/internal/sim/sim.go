@@ -23,6 +23,7 @@ type Gateway struct {
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
 	Noisy              atomic.Bool  // Akkus reden wie am echten Bus dazwischen
+	started            time.Time
 	listeners          []net.Listener
 	mu                 sync.Mutex
 	conns              []net.Conn
@@ -30,7 +31,7 @@ type Gateway struct {
 
 // Start oeffnet die beiden Ports auf 127.0.0.1.
 func Start(packs, first int) (*Gateway, error) {
-	g := &Gateway{Packs: packs, First: first}
+	g := &Gateway{Packs: packs, First: first, started: time.Now()}
 	for i, serve := range []func(net.Conn){g.serveRS485, g.serveBLE} {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -251,7 +252,6 @@ func unhex(s string) []byte {
 func MAC(i int) string { return fmt.Sprintf("3c:a5:51:00:00:%02x", i) }
 
 func (g *Gateway) serveBLE(c net.Conn) {
-	start := time.Now()
 	r := bufio.NewReader(c)
 	connected := 0
 	var busyUntil time.Time // wie bei der Firmware bis 0.1.2: die Trennung dauert noch an
@@ -263,7 +263,7 @@ func (g *Gateway) serveBLE(c net.Conn) {
 		cmd, arg, _ := strings.Cut(strings.TrimSpace(line), " ")
 		switch cmd {
 		case "INFO":
-			fmt.Fprintf(c, "INFO fw=Simulation uptime=%d heap=181000 minheap=172000 rssi=-58 reset=1\n", int(time.Since(start).Seconds()))
+			fmt.Fprintf(c, "INFO fw=Simulation uptime=%d heap=181000 minheap=172000 rssi=-58 reset=1\n", int(time.Since(g.started).Seconds()))
 		case "SCAN":
 			time.Sleep(300 * time.Millisecond)
 			for i := 1; i <= g.Packs; i++ {

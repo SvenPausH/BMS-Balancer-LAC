@@ -241,6 +241,63 @@ function field(label, object, key, attrs) {
     el('input', {value: object[key], ...attrs, oninput: (e) => { object[key] = number ? Number(e.target.value) : e.target.value; }}));
 }
 
+const check = (label, object, key, onchange) => el('label', {className: 'check'},
+  el('input', {type: 'checkbox', checked: object[key], onchange: (e) => { object[key] = e.target.checked; if (onchange) onchange(); }}), label);
+const secret = (label, object, key) => field(label, object, key, {type: 'password', autocomplete: 'new-password',
+  onfocus: (e) => e.target.select()});
+const saveButton = () => el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern');
+
+function influxPart() {
+  const c = draft.influx;
+  return el('section', {className: 'card'}, el('h2', {}, '5. InfluxDB'),
+    el('p', {id: 'influx-status', role: 'status'}),
+    check('Messwerte in InfluxDB schreiben', c, 'enabled'),
+    el('div', {className: 'row'},
+      el('label', {}, 'Version', el('select', {onchange: (e) => { c.version = e.target.value; render(true); }},
+        [['1', '1.x (z. B. 1.8)'], ['2', '2.x'], ['3', '3 (Core, Enterprise)']].map(([value, text]) =>
+          el('option', {value, selected: c.version === value}, text)))),
+      field('Adresse', c, 'url', {placeholder: `http://192.168.1.10:${c.version === '3' ? 8181 : 8086}`}),
+      field(c.version === '2' ? 'Bucket' : 'Datenbank', c, 'database', {placeholder: 'bms'}),
+      c.version === '2' ? field('Organisation', c, 'org') : null,
+      field('Schreiben alle (s)', c, 'seconds', {type: 'number', min: 1, max: 3600})),
+    el('div', {className: 'row'}, c.version === '1'
+      ? [field('Benutzer (falls nötig)', c, 'user', {autocomplete: 'off'}), secret('Passwort', c, 'password')]
+      : secret(c.version === '2' ? 'Token' : 'Token (falls nötig)', c, 'token')),
+    check('Selbst signiertes Zertifikat annehmen (nur bei https)', c, 'insecure'),
+    el('p', {className: 'muted'}, 'Mit http:// gehen Passwort und Token unverschlüsselt durchs Netz, mit https:// verschlüsselt.'
+      + (c.version === '3' ? '' : c.version === '2' ? ' Den Bucket muss es schon geben.' : ' Die Datenbank muss es schon geben.')),
+    el('div', {className: 'row'}, saveButton()));
+}
+
+function mqttPart() {
+  const c = draft.mqtt;
+  return el('section', {className: 'card'}, el('h2', {}, '6. MQTT'),
+    el('p', {id: 'mqtt-status', role: 'status'}),
+    check('Messwerte an einen MQTT-Broker senden', c, 'enabled'),
+    el('div', {className: 'row'},
+      field('IP-Adresse des Brokers', c, 'host', {placeholder: '192.168.1.20'}),
+      field('Port', c, 'port', {type: 'number', min: 1, max: 65535}),
+      field('Thema', c, 'topic', {placeholder: 'bms-balancer', maxLength: 100}),
+      field('Senden alle (s)', c, 'seconds', {type: 'number', min: 1, max: 3600})),
+    el('div', {className: 'row'}, field('Benutzer (falls nötig)', c, 'user', {autocomplete: 'off'}), secret('Passwort', c, 'password')),
+    check('Verschlüsselt (TLS, meist Port 8883)', c, 'tls', () => {
+      if (c.tls && c.port === 1883) c.port = 8883;
+      else if (!c.tls && c.port === 8883) c.port = 1883;
+      render(true);
+    }),
+    check('Selbst signiertes Zertifikat annehmen (beim Victron Cerbo GX nötig)', c, 'insecure'),
+    check('Broker soll sich die letzten Werte merken (Retain)', c, 'retain'),
+    el('p', {className: 'muted'}, 'Ohne TLS geht das Passwort unverschlüsselt durchs Netz. Das Programm sendet nur eigene Themen und liest nichts vom Broker.'),
+    el('div', {className: 'row'}, saveButton()));
+}
+
+function outputText(config, s) {
+  if (!config.enabled) return ['Ausgeschaltet', 'muted'];
+  const waiting = s.buffered ? ` ${s.buffered} Messpunkte warten.` : '';
+  if (s.error) return [s.error + '.' + waiting, 'bad'];
+  return s.ok ? [`Läuft, zuletzt ${age(s.ok)}.` + waiting, 'muted'] : ['Wartet auf Messwerte …', 'muted'];
+}
+
 function viewSetup() {
   if (!draft) draft = structuredClone(state.config);
   const known = [...new Set([...state.packs.map((p) => p.address), ...draft.addresses.filter((a) => a !== 255),
@@ -305,7 +362,7 @@ function viewSetup() {
       field('RS485-Wartezeit (ms)', draft, 'rs485_timeout', {type: 'number', min: 100, max: 10000})),
     el('div', {className: 'row'},
       el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Alles speichern')));
-  return [el('div', {className: 'setup'}, gateway, bmsPart, neeyPart, timing)];
+  return [el('div', {className: 'setup'}, gateway, bmsPart, neeyPart, timing, influxPart(), mqttPart())];
 }
 
 // ------------------------------------------------------------------- Protokoll
@@ -358,6 +415,10 @@ function render(force) {
   if (status) {
     status.textContent = gatewayText();
     status.className = state.gateway_error ? 'bad' : 'muted';
+  }
+  for (const id of ['influx', 'mqtt']) {
+    const e = $(id + '-status');
+    if (e) [e.textContent, e.className] = outputText(state.config[id], state[id]);
   }
 }
 

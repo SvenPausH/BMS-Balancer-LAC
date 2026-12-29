@@ -12,14 +12,14 @@ Neey ─Bluetooth┘
 Der ESP32 reicht nur Daten durch. Protokolle, Auswertung und Oberfläche stecken
 im Go-Programm.
 
-**Stand: Schritt 1, nur lesen.** Das Go-Programm enthält keine Schreibbefehle.
-Zwei RN150 werden an echter Hardware gelesen. Die Neey-Balancer sind bisher nur mit
-Mitschnitten und einer Simulation getestet.
+**Stand: Schritt 2, an BMS und Balancer nur lesen.** Das Go-Programm enthält keine
+Schreibbefehle für sie. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
+werden an echter Hardware gelesen.
 
 | Schritt | Inhalt | Stand |
 |---|---|---|
-| 1 | RN150 und Neey lesen und anzeigen | fertig, Test mit Neey offen |
-| 2 | MQTT und InfluxDB | offen |
+| 1 | RN150 und Neey lesen und anzeigen | fertig |
+| 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
 | 3 | Neey einstellen | offen |
 | 4 | RN150 einstellen | offen |
 | 5 | weitere BMS | offen |
@@ -136,6 +136,65 @@ Unter „Einrichten“:
 
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
 speichert sie auf Wunsch als Textdatei. Bytes mit unklarer Bedeutung zeigt es roh an.
+
+## 4. InfluxDB und MQTT
+
+Beides ist unter „Einrichten“ einzeln einschaltbar, mit oder ohne Anmeldung. Der
+Status steht direkt darüber. Gespeicherte Passwörter zeigt die Oberfläche nicht mehr
+an. Sie stehen unverschlüsselt in `data/config.json`, lesbar nur für den Benutzer,
+unter dem das Programm läuft.
+
+### InfluxDB
+
+Unterstützt werden 1.x, 2.x und 3. In 1.x und 2.x muss es die Datenbank oder den
+Bucket schon geben, in 1.x zum Beispiel mit:
+
+```
+influx -execute 'CREATE DATABASE bms'
+```
+
+Ist die Anmeldung in 1.x eingeschaltet, reicht dem Programm ein Benutzer mit
+Schreibrecht:
+
+```
+CREATE USER bms WITH PASSWORD 'eigenes-passwort'
+GRANT WRITE ON bms TO bms
+```
+
+Geschrieben wird nur, wenn es neue Werte gibt. Fällt die Datenbank aus, hebt das
+Programm bis zu 20 MB Messwerte im Arbeitsspeicher auf und liefert sie nach.
+
+| Measurement | Tags | Felder (Auswahl) |
+|---|---|---|
+| `bms_pack` | `pack`, `name` | `voltage`, `current`, `power`, `soc`, `soh`, `remaining_ah`, `cycles`, `cell_min`, `cell_max`, `cell_diff`, `charge_mos`, `discharge_mos`, `warnings`, `protections` |
+| `bms_cell` | `pack`, `name`, `cell` | `voltage` |
+| `bms_temp` | `pack`, `name`, `sensor` | `temperature` |
+| `neey` | `pack`, `name`, `mac` | `voltage`, `current`, `balancing`, `status`, `temperature_1`, `cell_diff` |
+| `neey_cell` | `pack`, `name`, `mac`, `cell` | `voltage`, `resistance` (Ohm) |
+
+Beispiel für Grafana mit InfluxQL, alle Zellspannungen von Akku 1:
+
+```
+SELECT mean("voltage") FROM "bms_cell" WHERE "pack" = '1' AND $timeFilter GROUP BY time($__interval), "cell" fill(none)
+```
+
+Ein neuer Name für einen Akku beginnt in Grafana eine neue Linie. Wer über `pack`
+statt über `name` auswertet, merkt davon nichts.
+
+### MQTT
+
+| Thema | Inhalt |
+|---|---|
+| `bms-balancer/pack/1` | alle Werte des Akkus mit Adresse 1 als JSON |
+| `bms-balancer/neey/aabbccddeeff` | alle Werte dieses Balancers als JSON |
+| `bms-balancer/status` | `online` oder `offline` |
+
+Der Anfang `bms-balancer` ist einstellbar. Der Broker eines Victron Cerbo GX geht
+auch. Themen mit `N/`, `R/` und `W/` lehnt das Programm ab, weil sie der
+Victron-Anlage gehören. Ist am Cerbo das Netzwerkprofil „Secured“ oder „Weak“
+eingestellt, braucht es TLS, Port 8883, einen beliebigen Benutzernamen, das dort
+gesetzte Passwort und den Haken für selbst signierte Zertifikate
+([Quelle](https://community.victronenergy.com/t/cerbo-mqtt-webui-network-security-profile-configuration/34112)).
 
 ## Gobel-Software über das Gateway
 

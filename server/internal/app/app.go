@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -50,6 +51,8 @@ type State struct {
 	BMSErrors   map[string]string `json:"bms_errors"` // je abgefragter Adresse
 	Packs       []PackState       `json:"packs"`
 	BalancerSet []BalancerState   `json:"balancers"`
+	Influx      OutputState       `json:"influx"`
+	MQTT        OutputState       `json:"mqtt"`
 }
 
 // App haelt Verbindungen und Messwerte.
@@ -72,6 +75,9 @@ type App struct {
 	packs      map[int]PackState
 	balancers  map[string]*BalancerState
 	generation int // aendert sich mit jeder neuen Konfiguration
+
+	influxState OutputState
+	mqttState   OutputState
 
 	log *journal
 
@@ -97,6 +103,13 @@ func New(path string, rs485Port, blePort int) (*App, error) {
 
 // apply uebernimmt cfg. Der Aufrufer haelt a.mu (ausser in New).
 func (a *App) apply(cfg Config) {
+	// Wurden nur die Ziele geaendert, laeuft die Abfrage ungestoert weiter.
+	before, after := a.cfg, cfg
+	before.Influx, before.MQTT, after.Influx, after.MQTT = InfluxConfig{}, MQTTConfig{}, InfluxConfig{}, MQTTConfig{}
+	if a.rs485 != nil && reflect.DeepEqual(before, after) {
+		a.cfg = cfg
+		return
+	}
 	if a.rs485 != nil {
 		go a.rs485.Shutdown()
 		go a.ble.Shutdown()
@@ -165,12 +178,16 @@ func (a *App) overheardFresh(address, seconds int) bool {
 
 // SetConfig prueft, speichert und uebernimmt eine neue Konfiguration.
 func (a *App) SetConfig(cfg Config) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cfg.normalize()
 	cfg.defaults()
+	if err := cfg.unmask(a.cfg); err != nil {
+		return err
+	}
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if err := saveConfig(a.path, cfg); err != nil {
 		return fmt.Errorf("Speichern fehlgeschlagen: %w", err)
 	}
@@ -192,14 +209,20 @@ func (a *App) SetPaused(paused bool) {
 	}
 }
 
-// Snapshot liefert eine Kopie des aktuellen Standes.
+// Snapshot liefert den aktuellen Stand fuer die Oberflaeche, ohne Passwoerter.
 func (a *App) Snapshot() State {
+	s := a.snapshot()
+	s.Config = s.Config.masked()
+	return s
+}
+
+func (a *App) snapshot() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := State{
 		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Paused: a.paused, Busy: a.busy,
 		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
-		Packs: []PackState{}, BalancerSet: []BalancerState{},
+		Packs: []PackState{}, BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
 	}
 	for k, v := range a.bmsErrors {
 		s.BMSErrors[k] = v
@@ -229,6 +252,13 @@ func (a *App) Run(ctx context.Context) {
 				case <-time.After(wait):
 				}
 			}
+		}()
+	}
+	for _, export := range []func(context.Context){a.runInflux, a.runMQTT} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			export(ctx)
 		}()
 	}
 	wg.Wait()

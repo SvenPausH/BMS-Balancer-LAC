@@ -19,7 +19,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.1.7"
+var version = "0.2.0"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -72,10 +72,18 @@ func run(listen, data string, demo int) error {
 		defer cancel()
 		srv.Shutdown(c)
 	}()
-	go a.Run(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		a.Run(ctx)
+		close(stopped)
+	}()
 	log.Printf("BMS-Balancer-LAC %s, Oberfläche auf %s", version, listen)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	select { // noch bei MQTT abmelden
+	case <-stopped:
+	case <-time.After(3 * time.Second):
 	}
 	return nil
 }
