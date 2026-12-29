@@ -22,6 +22,7 @@ type Gateway struct {
 	Packs              int
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
+	Noisy              bool         // Akkus reden wie am echten Bus dazwischen
 	listeners          []net.Listener
 	mu                 sync.Mutex
 	conns              []net.Conn
@@ -90,7 +91,7 @@ func cellVoltage(pack, cell int) float64 {
 
 func (g *Gateway) serveRS485(c net.Conn) {
 	r := bufio.NewReader(c)
-	for {
+	for count := 1; ; {
 		b, err := r.ReadByte()
 		if err != nil {
 			return
@@ -115,6 +116,14 @@ func (g *Gateway) serveRS485(c net.Conn) {
 			continue
 		}
 		time.Sleep(30 * time.Millisecond)
+		count++
+		if g.Noisy && count%3 == 0 {
+			// Anfrage eines Akkus an einen anderen: Anzahl paralleler Akkus.
+			c.Write(rnResponse(2, 0xE0, []byte{0xE0, 0x01, 0xC5, 0x5C}))
+			if count%2 == 0 {
+				continue // Zusammenstoss, unsere Anfrage geht verloren
+			}
+		}
 		info, rtn := g.answer(int(addr), cid2, cid3)
 		resp := rnResponse(addr, rtn, info)
 		c.Write(resp[:len(resp)/2])

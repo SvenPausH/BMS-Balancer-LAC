@@ -72,7 +72,17 @@ func (r *RS485) drop() {
 	}
 }
 
-// Query sendet eine Anfrage und wartet, bis extract eine Antwort findet.
+// errDisturbed: es kamen Daten, aber keine passende Antwort.
+var errDisturbed = errors.New("nur fremde oder gestörte Daten empfangen")
+
+const (
+	attempts = 3
+	quiet    = 40 * time.Millisecond
+)
+
+// Query sendet eine Anfrage und wartet, bis extract eine Antwort findet. Stoert
+// anderer Verkehr am Bus, wird sie wiederholt. Das ist nur fuer Lesebefehle
+// unbedenklich.
 func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) []byte) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -89,12 +99,21 @@ func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) 
 		}
 		r.conn = c
 	}
+	for i := 1; ; i++ {
+		frame, err := r.exchange(request, extract)
+		if !errors.Is(err, errDisturbed) || i == attempts || ctx.Err() != nil {
+			return frame, err
+		}
+	}
+}
+
+func (r *RS485) exchange(request []byte, extract func([]byte) []byte) ([]byte, error) {
 	buf := make([]byte, 0, 1024)
 	chunk := make([]byte, 1024)
 
-	// Verspaetete Reste einer frueheren Antwort verwerfen.
-	for {
-		r.conn.SetReadDeadline(time.Now().Add(5 * time.Millisecond))
+	// Warten, bis der Bus kurz still ist, und alles bis dahin verwerfen.
+	for giveUp := time.Now().Add(time.Second); time.Now().Before(giveUp); {
+		r.conn.SetReadDeadline(time.Now().Add(quiet))
 		if _, err := r.conn.Read(chunk); isTimeout(err) {
 			break
 		} else if err != nil {
@@ -115,7 +134,7 @@ func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) 
 		}
 		if isTimeout(err) {
 			if len(buf) > 0 {
-				return nil, fmt.Errorf("%d Bytes empfangen, aber keine gültige Antwort", len(buf))
+				return nil, fmt.Errorf("%w (%d Bytes)", errDisturbed, len(buf))
 			}
 			return nil, ErrTimeout
 		}

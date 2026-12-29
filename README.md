@@ -13,12 +13,12 @@ Der ESP32 reicht nur Daten durch. Protokolle, Auswertung und Oberfläche stecken
 im Go-Programm.
 
 **Stand: Schritt 1, nur lesen.** Das Go-Programm enthält keine Schreibbefehle.
-Mit echter Hardware ist noch nichts getestet, nur mit Beispieldaten und einer
-Simulation.
+Zwei RN150 werden an echter Hardware gelesen. Die Neey-Balancer sind bisher nur mit
+Mitschnitten und einer Simulation getestet.
 
 | Schritt | Inhalt | Stand |
 |---|---|---|
-| 1 | RN150 und Neey lesen und anzeigen | fertig, Test an der Hardware offen |
+| 1 | RN150 und Neey lesen und anzeigen | fertig, Test mit Neey offen |
 | 2 | MQTT und InfluxDB | offen |
 | 3 | Neey einstellen | offen |
 | 4 | RN150 einstellen | offen |
@@ -158,6 +158,9 @@ und es auch verstellen.
 
 ## Zuverlässigkeit
 
+- Mehrere Akkus reden am RS485 auch untereinander. Das Programm erkennt diese
+  Anfragen, überspringt sie und wiederholt die eigene Abfrage, wenn beide
+  zusammenstoßen.
 - Hängt die Firmware länger als 90 Sekunden, startet der Watchdog den ESP32 neu.
   Der Grund des letzten Neustarts steht auf der seriellen Konsole.
 - Das Gateway verbindet immer nur einen Neey, liest ihn und trennt wieder.

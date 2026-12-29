@@ -191,6 +191,10 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 	started := time.Now()
 	for _, address := range cfg.Addresses {
 		packs, err := driver.Read(ctx, bus, address)
+		if errors.Is(err, gateway.ErrTimeout) {
+			// Einzelne Aussetzer sind am gemeinsamen Bus normal.
+			packs, err = driver.Read(ctx, bus, address)
+		}
 		a.mu.Lock()
 		if a.generation != gen {
 			a.mu.Unlock()

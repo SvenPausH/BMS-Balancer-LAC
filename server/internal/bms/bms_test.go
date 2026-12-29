@@ -104,6 +104,31 @@ func TestRNExample(t *testing.T) {
 	}
 }
 
+func TestRNIgnoresForeignTraffic(t *testing.T) {
+	// Anfrage E0/01 eines anderen Akkus, danach unsere Antwort.
+	foreign, err := rnRequest(2, 0xE0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := rnAnswer(foreign, 1, 0xB0, 0); f != nil {
+		t.Errorf("fremde Anfrage als Antwort gelesen: %X", f)
+	}
+	own, _ := rnRequest(1, 0xB0, 0) // Echo der eigenen Anfrage
+	buf := append(append(own, foreign...), rnAnalogExample...)
+	if !bytes.Equal(rnAnswer(buf, 1, 0xB0, 0), rnAnalogExample) {
+		t.Error("eigene Antwort nach fremdem Verkehr nicht gefunden")
+	}
+	if rnAnswer(rnAnalogExample, 2, 0xB0, 0) != nil || rnAnswer(rnAnalogExample, 1, 0xB1, 0) != nil {
+		t.Error("Antwort eines anderen Akkus oder Befehls angenommen")
+	}
+	refused := []byte{0x37, 0x45, 0x11, 1, 0x46, 0x04, 0, 0}
+	sum := rnChecksum(refused[2:])
+	refused = append(refused, byte(sum>>8), byte(sum), 0x0D)
+	if !bytes.Equal(rnAnswer(refused, 1, 0xC0, 3), refused) {
+		t.Error("Fehlerantwort des BMS nicht erkannt")
+	}
+}
+
 func TestRNTwoPacks(t *testing.T) {
 	data, _ := rnPayload(rnAnalogExample, 0xB0, 0)
 	second := bytes.Clone(data[1:])

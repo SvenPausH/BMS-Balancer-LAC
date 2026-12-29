@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -86,6 +88,44 @@ func rnExtract(buf []byte) []byte {
 	}
 }
 
+var foreignSeen sync.Map
+
+// rnAnswer sucht die Antwort auf eine bestimmte Anfrage. Die Akkus reden auf
+// demselben Bus auch untereinander. Deren Anfragen sehen aus wie Antworten, nur
+// steht an der Stelle des Rueckgabewerts der Befehl (ab A0), zum Beispiel E0:
+// "Anzahl paralleler Akkus lesen".
+func rnAnswer(buf []byte, address int, cid2, cid3 byte) []byte {
+	for {
+		f := rnExtract(buf)
+		if f == nil {
+			return nil
+		}
+		if rnMatches(f, address, cid2, cid3) {
+			return f
+		}
+		if _, known := foreignSeen.LoadOrStore(f[5], true); !known {
+			log.Printf("Fremder Verkehr am RS485 (Code %02X, wird nur einmal gemeldet): % X", f[5], f)
+		}
+		i := bytes.Index(buf, f)
+		buf = buf[i+len(f):]
+	}
+}
+
+func rnMatches(f []byte, address int, cid2, cid3 byte) bool {
+	if f[5] != 0 {
+		return f[5] < 0xA0
+	}
+	info := f[8 : len(f)-3]
+	if len(info) < 2 || info[0] != cid2 || info[1] != cid3 {
+		return false
+	}
+	// Messwerte und Warnungen nennen den Akku: 0 und 0xFF stehen fuer mehrere.
+	if (cid2 == 0xB0 || cid2 == 0xB1) && address != 0 && address != 0xFF && len(info) > 5 {
+		return int(info[5]) == address
+	}
+	return true
+}
+
 var rnReturnCodes = map[byte]string{
 	0x01: "Version falsch", 0x02: "Prüfsumme falsch", 0x03: "Längenprüfsumme falsch",
 	0x04: "Befehl unbekannt", 0x05: "Befehlsformat falsch", 0x06: "Daten ungültig",
@@ -98,7 +138,7 @@ func rnQuery(ctx context.Context, bus Bus, address int, cid2, cid3 byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	resp, err := bus.Query(ctx, req, rnExtract)
+	resp, err := bus.Query(ctx, req, func(buf []byte) []byte { return rnAnswer(buf, address, cid2, cid3) })
 	if err != nil {
 		return nil, err
 	}

@@ -45,6 +45,7 @@ func TestWholeFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
+	g.Noisy = true
 	path := filepath.Join(t.TempDir(), "sub", "config.json")
 	a, err := New(path, g.RS485Port, g.BLEPort)
 	if err != nil {
@@ -105,7 +106,14 @@ func TestWholeFlow(t *testing.T) {
 	call(t, h, "POST", "/api/resume", "", nil)
 	waitFor(t, "Meldung über belegten Port", func() bool { return strings.Contains(a.Snapshot().BMSErrors["1"], "belegt") })
 	other.Close()
-	waitFor(t, "Erholung", func() bool { return a.Snapshot().BMSErrors["1"] == "" })
+	waitFor(t, "Erholung", func() bool { return len(a.Snapshot().BMSErrors) == 1 })
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		for address, text := range a.Snapshot().BMSErrors {
+			if address != "9" {
+				t.Fatalf("Fremdverkehr wird als Fehler gezeigt: %s: %s", address, text)
+			}
+		}
+	}
 
 	if n := g.Writes.Load(); n != 0 {
 		t.Errorf("%d Schreibbefehle gesendet", n)
