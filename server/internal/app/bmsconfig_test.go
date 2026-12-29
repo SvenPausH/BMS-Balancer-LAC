@@ -33,6 +33,7 @@ func testWriteBMS(t *testing.T, noisy bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.bmsWrites = true
 	if err := a.SetConfig(Config{Gateway: "127.0.0.1", Driver: "rn", Addresses: []int{1, 2}}); err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +162,39 @@ func testWriteBMS(t *testing.T, noisy bool) {
 	n := g.Writes.Load()
 	if _, err := write(2, read(2)["C2/09"], nil); err == nil || g.Writes.Load() != n {
 		t.Error("ohne Sicherung geschrieben")
+	}
+}
+
+func TestBMSWritesLocked(t *testing.T) {
+	g, err := sim.Start(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	a, err := New(filepath.Join(t.TempDir(), "config.json"), g.RS485Port, g.BLEPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetConfig(Config{Gateway: "127.0.0.1", Driver: "rn", Addresses: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{bms.RNClock, bms.RNSOCAlarm, "C0/01"} {
+		if _, err := a.WriteBMS(context.Background(), 1, code, "", nil, time.Local); err == nil || !strings.Contains(err.Error(), "gesperrt") {
+			t.Error(code, err)
+		}
+	}
+	list, err := a.ReadSettings(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.describeBMS(1, list)
+	for _, s := range list {
+		if s.Edits != nil || s.Clock {
+			t.Error(s)
+		}
+	}
+	if g.Writes.Load() != 0 {
+		t.Error("geschrieben")
 	}
 }
 

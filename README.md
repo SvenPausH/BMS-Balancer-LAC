@@ -19,9 +19,8 @@ Neey ─Bluetooth┘
 Der ESP32 reicht nur Daten durch. Protokolle, Auswertung und Oberfläche stecken
 im Go-Programm.
 
-**Stand: Schritt 4, dazu Schritt 5.** Neey-Balancer und der RN150 lassen sich einstellen,
-andere BMS liest das Programm nur. Das Schreiben am RN150 ist bisher nur mit dem Simulator
-getestet. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
+**Stand: Schritt 4, dazu Schritt 5.** Neey-Balancer lassen sich einstellen,
+BMS liest das Programm nur. Das Schreiben am RN150 ist vorbereitet, aber gesperrt. Zwei RN150 und zwei Neey-Balancer (GW-24S4EB, EK-24S4EB)
 werden an echter Hardware gelesen.
 
 | Schritt | Inhalt | Stand |
@@ -29,7 +28,7 @@ werden an echter Hardware gelesen.
 | 1 | RN150 und Neey lesen und anzeigen | fertig |
 | 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
 | 3 | Neey einstellen | fertig, an echter Hardware bestätigt |
-| 4 | RN150 einstellen | fertig, bisher nur mit Simulator getestet |
+| 4 | RN150 einstellen | gesperrt, bis der Schreibbefehl je Block bestätigt ist |
 | 5 | weitere BMS | nur lesen, mit Beispieldaten geprüft, an keinem echten BMS getestet |
 
 ## Unterstützte BMS
@@ -170,6 +169,11 @@ Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN
 speichert sie auf Wunsch als Textdatei. Bytes mit unklarer Bedeutung zeigt es roh an.
 
 ### RN150 einstellen
+
+**Vorerst gesperrt (ab 0.7.1).** Der echte Schreibbefehl der Gobel-Software ist anders
+aufgebaut als in der Protokollbeschreibung. Bis für jeden Block ein Mitschnitt vorliegt,
+schreibt das Programm nichts an das BMS. Version 0.7.0 nicht zum Schreiben benutzen.
+Vorgesehen ist danach dieser Ablauf:
 
 Der Schreibbefehl ist nach der Protokollbeschreibung gebaut. Deshalb gibt das Programm
 das Ändern je Akku in drei Stufen frei:

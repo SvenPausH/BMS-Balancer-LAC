@@ -29,6 +29,13 @@ const (
 	stageAll
 )
 
+// errBMSLocked: Ein Mitschnitt der Gobel-Software (2026-12-29) zeigt, dass C3/09
+// anders aussieht als hier gebaut: nur die Adresse statt Anzahl und Adresse, die
+// Zeit von Jahr bis Sekunde und C5 00 00 01 statt der CRC32. Damit ist auch der
+// Aufbau der C1-Befehle offen. Ausserdem sprang nach dem Stellen der Uhr der SOC.
+// Schreiben bleibt gesperrt, bis echte Befehle je Block vorliegen.
+var errBMSLocked = errors.New("Ändern ist vorerst gesperrt")
+
 const (
 	resultOK         = "ok"
 	resultUnchanged  = "unchanged"  // alte Werte stehen noch da
@@ -85,6 +92,9 @@ func (a *App) bmsRecords(address int) ([]BMSRecord, error) {
 
 // bmsStage sagt, was an diesem Akku geschrieben werden darf.
 func (a *App) bmsStage(address int) (stage int, err error) {
+	if !a.bmsWrites {
+		return 0, errBMSLocked
+	}
 	records, err := a.bmsRecords(address)
 	if err != nil {
 		return 0, err

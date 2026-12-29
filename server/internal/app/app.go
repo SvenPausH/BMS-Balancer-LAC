@@ -111,6 +111,8 @@ type App struct {
 
 	sniff sniffer
 
+	bmsWrites bool // nur in Tests, siehe errBMSLocked
+
 	busMu sync.Mutex // ein ganzer Lesevorgang am RS485
 }
 
