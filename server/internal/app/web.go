@@ -64,7 +64,7 @@ func (a *App) Handler() http.Handler {
 		reply(w, "ok", nil)
 	})
 	mux.HandleFunc("POST /api/find-bms", func(w http.ResponseWriter, r *http.Request) {
-		v, err := a.FindBMS(r.Context())
+		v, err := a.FindBMS(r.Context(), r.URL.Query().Get("driver"))
 		reply(w, v, err)
 	})
 	mux.HandleFunc("POST /api/find-neey", func(w http.ResponseWriter, r *http.Request) {

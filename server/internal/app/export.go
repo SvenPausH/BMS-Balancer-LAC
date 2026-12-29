@@ -105,11 +105,21 @@ func influxLines(s State, sent fresh) []string {
 			return output.NewPoint(measurement).Tag("pack", strconv.Itoa(p.Address)).Tag("name", s.Config.packName(p.Address))
 		}
 		m := point("bms_pack").Float("voltage", p.Voltage).Float("current", p.Current).Float("power", round3(p.Voltage*p.Current)).
-			Float("soc", p.SOC).Float("remaining_ah", p.Remaining).Float("full_ah", p.Full).Int("cycles", p.Cycles).
+			Float("soc", p.SOC).Int("cycles", p.Cycles).
 			Int("balancing_cells", len(p.Balancing)).
 			Int("warnings", len(p.Warnings)).Int("protections", len(p.Protections)).
 			Text("warnings_text", strings.Join(p.Warnings, ", ")).Text("protections_text", strings.Join(p.Protections, ", "))
 		addExtremes(m, p.Cells)
+		// Nicht jedes BMS nennt seine Kapazitaet.
+		if p.Full > 0 || p.Remaining > 0 {
+			m.Float("remaining_ah", p.Remaining)
+		}
+		if p.Full > 0 {
+			m.Float("full_ah", p.Full)
+		}
+		if p.BalancerActive != nil {
+			m.Bool("balancer_active", *p.BalancerActive)
+		}
 		for key, v := range map[string]*float64{"soh": p.SOH, "max_charge_a": p.MaxCharge, "max_discharge_a": p.MaxDisch} {
 			if v != nil {
 				m.Float(key, *v)
