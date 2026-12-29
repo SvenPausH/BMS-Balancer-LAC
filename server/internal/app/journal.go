@@ -41,6 +41,7 @@ type journal struct {
 	recent []string
 	stats  Stats
 	failed bool // Schreibfehler wurde schon gemeldet
+	mirror func(format string, args ...any)
 }
 
 func newJournal(path string) *journal {
@@ -49,6 +50,15 @@ func newJournal(path string) *journal {
 
 // note haelt ein Ereignis fest. Wichtige erscheinen auch auf der Konsole.
 func (j *journal) note(important bool, format string, args ...any) {
+	if j.mirror != nil {
+		j.mirror("%s", fmt.Sprintf(format, args...))
+	}
+	j.local(important, format, args...)
+}
+
+// local gilt fuer alles, was nicht in die Debug-Aufzeichnung soll: Anmeldungen
+// und Datenbank gehen niemanden etwas an, Rohdaten stehen dort schon.
+func (j *journal) local(important bool, format string, args ...any) {
 	text := strings.NewReplacer("\n", " ", "\r", " ").Replace(fmt.Sprintf(format, args...))
 	if important {
 		log.Print(text)
@@ -176,5 +186,5 @@ func (j *journal) exchange(e gateway.Exchange, searching bool) {
 	}
 	line := fmt.Sprintf("RS485 Versuch %d, %d ms: %s; %s | gesendet % X | empfangen % X",
 		e.Attempt, e.Duration.Milliseconds(), result, strings.Join(what, "; "), e.Request, e.Received)
-	j.note(false, "%s", line)
+	j.local(false, "%s", line)
 }

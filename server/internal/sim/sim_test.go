@@ -19,10 +19,11 @@ func TestKey(t *testing.T) {
 	try := func(key string) (error, error) {
 		b := &gateway.BLE{Host: "127.0.0.1", Port: g.BLEPort, Key: key}
 		r := &gateway.RS485{Host: "127.0.0.1", Port: g.RS485Port, Key: key, Timeout: 300 * time.Millisecond}
-		defer b.Shutdown()
-		defer r.Shutdown()
 		_, errB := b.Info(context.Background())
 		_, errR := bms.RN{}.Read(context.Background(), r, 1)
+		// Erst trennen, dann warten: Der Simulator nimmt nur einen Client an.
+		b.Shutdown()
+		r.Shutdown()
 		time.Sleep(50 * time.Millisecond)
 		return errB, errR
 	}

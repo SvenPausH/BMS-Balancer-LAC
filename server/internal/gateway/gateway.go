@@ -329,6 +329,8 @@ type BLE struct {
 	Host string
 	Key  string
 	Port int
+	// Trace erhaelt jeden Datenaustausch, darf nil sein.
+	Trace func(sent, received []byte, took time.Duration, err error)
 
 	mu    sync.Mutex
 	conn  net.Conn
@@ -511,7 +513,12 @@ type Session struct {
 
 // Exchange sendet data und reicht Benachrichtigungen an handle weiter, bis
 // dieses fertig meldet.
-func (s *Session) Exchange(data []byte, timeout time.Duration, handle func([]byte) bool) error {
+func (s *Session) Exchange(data []byte, timeout time.Duration, handle func([]byte) bool) (err error) {
+	var received []byte
+	if s.b.Trace != nil {
+		started := time.Now()
+		defer func() { s.b.Trace(data, received, time.Since(started), err) }()
+	}
 	if err := s.b.send(s.ctx, "TX "+hex.EncodeToString(data)); err != nil {
 		return err
 	}
@@ -526,6 +533,7 @@ func (s *Session) Exchange(data []byte, timeout time.Duration, handle func([]byt
 			if err != nil {
 				return true, errors.New("ungültige Daten vom Gateway")
 			}
+			received = append(received, chunk...)
 			return handle(chunk), nil
 		}
 		return false, nil

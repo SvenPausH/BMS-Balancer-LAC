@@ -101,6 +101,7 @@ type App struct {
 
 	access access
 	log    *journal
+	debug  recorder
 
 	overhearer  bms.Overhearer
 	nextPoll    time.Time // nur von pollBMS benutzt, wie die beiden folgenden
@@ -118,6 +119,7 @@ func New(path string, rs485Port, blePort int) (*App, error) {
 	}
 	a := &App{path: path, rs485Port: rs485Port, blePort: blePort,
 		log: newJournal(filepath.Join(filepath.Dir(path), "protokoll.txt"))}
+	a.log.mirror = a.debug.add
 	a.access = access{cfg: cfg.Access, sessions: map[[32]byte]session{}, failures: map[string]failure{}}
 	a.apply(cfg)
 	return a, nil
@@ -143,7 +145,7 @@ func (a *App) apply(cfg Config) {
 	if cfg.Driver == (bms.RN{}).ID() {
 		a.rs485.Gap = bms.RNGap(cfg.Addresses)
 	}
-	a.ble = &gateway.BLE{Host: cfg.Gateway, Key: cfg.GatewayKey, Port: a.blePort}
+	a.ble = &gateway.BLE{Host: cfg.Gateway, Key: cfg.GatewayKey, Port: a.blePort, Trace: a.traceBLE}
 	a.cfg = cfg
 	a.packs = map[int]PackState{}
 	a.bmsErrors = map[string]string{}
@@ -164,6 +166,7 @@ func (a *App) trace(e gateway.Exchange) {
 	searching := strings.HasPrefix(a.busy, "BMS-Suche")
 	a.mu.Unlock()
 	a.log.exchange(e, searching)
+	a.debug.exchange(e)
 	a.overhear(e.Discarded)
 	other := e.Received
 	if i := bytes.Index(other, e.Answer); e.Answer != nil && i >= 0 {
@@ -171,6 +174,14 @@ func (a *App) trace(e gateway.Exchange) {
 		other = other[i+len(e.Answer):]
 	}
 	a.overhear(other)
+}
+
+func (a *App) traceBLE(sent, received []byte, took time.Duration, err error) {
+	result := "vollständig"
+	if err != nil {
+		result = err.Error()
+	}
+	a.debug.add("Bluetooth, %d ms: %s | gesendet % X | empfangen % X", took.Milliseconds(), result, sent, received)
 }
 
 // overhear uebernimmt Messwerte, die ein Akku einem anderen geschickt hat.
@@ -305,7 +316,10 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 		a.nextSummary = now.Add(time.Minute)
 	}
 	if gen == a.pollGen && time.Now().Before(a.nextPoll) {
-		bus.Listen(ctx, 250*time.Millisecond, a.overhear)
+		bus.Listen(ctx, 250*time.Millisecond, func(b []byte) {
+			a.debug.add("RS485 mitgelesen | empfangen % X", b)
+			a.overhear(b)
+		})
 		return 0
 	}
 	a.pollGen, a.nextPoll = gen, time.Now().Add(time.Duration(cfg.BMSSeconds)*time.Second)
@@ -318,6 +332,7 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 			// Einzelne Aussetzer sind am gemeinsamen Bus normal.
 			packs, err = driver.Read(ctx, bus, address)
 		}
+		a.debug.result(fmt.Sprintf("Ergebnis BMS-Adresse %d", address), packs, err)
 		a.mu.Lock()
 		if a.generation != gen {
 			a.mu.Unlock()
@@ -358,6 +373,7 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		state := *a.balancers[ref.MAC]
 		a.mu.Unlock()
 		err := readNeey(ctx, ble, ref, &state)
+		a.debug.result("Ergebnis Neey "+ref.MAC, map[string]any{"info": state.Info, "settings": state.Settings, "cells": state.Cells}, err)
 		state.Error = ""
 		if err != nil {
 			state.Error = err.Error()
@@ -547,6 +563,7 @@ func (a *App) FindBMS(ctx context.Context, driverID string) (Found, error) {
 			for _, address := range d.Addresses() {
 				a.setBusy(fmt.Sprintf("BMS-Suche: %s, Adresse %d", d.Name(), address))
 				packs, err := d.Read(ctx, bus, address)
+				a.debug.result(fmt.Sprintf("BMS-Suche %s, Adresse %d", d.ID(), address), packs, err)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}

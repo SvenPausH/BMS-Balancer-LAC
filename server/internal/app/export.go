@@ -214,9 +214,9 @@ func (a *App) setOutput(which *OutputState, what string, err error, buffered int
 	}
 	if text != which.Error {
 		if text != "" {
-			a.log.note(true, "%s", text)
+			a.log.local(true, "%s", text)
 		} else {
-			a.log.note(true, "%s: Übertragung läuft wieder", what)
+			a.log.local(true, "%s: Übertragung läuft wieder", what)
 		}
 	}
 	which.Error, which.Buffered = text, buffered

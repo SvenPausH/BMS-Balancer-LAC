@@ -268,7 +268,7 @@ func (a *App) accessRoutes(mux *http.ServeMux) {
 		from, _, _ := net.SplitHostPort(r.RemoteAddr)
 		level, err := a.access.verify(from, body.Password)
 		if err != nil {
-			a.log.note(true, "Anmeldung von %s abgelehnt: %v", from, err)
+			a.log.local(true, "Anmeldung von %s abgelehnt: %v", from, err)
 		} else {
 			a.access.open(w, level)
 		}
