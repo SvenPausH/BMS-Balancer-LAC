@@ -82,6 +82,7 @@ func (a *App) Handler() http.Handler {
 		reply(w, v, err)
 	})
 	a.neeyRoutes(mux)
+	a.sniffRoutes(mux)
 	a.debugRoutes(mux)
 	a.accessRoutes(mux)
 	return a.guard(mux)

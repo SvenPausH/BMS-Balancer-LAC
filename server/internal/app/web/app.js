@@ -226,7 +226,7 @@ function viewPacks() {
   if (!packs.length && !errors.length) {
     errors.push(el('p', {className: 'muted'}, state.config.driver ? 'Warte auf Messwerte …' : 'Noch kein BMS eingerichtet.'));
   }
-  return [state.paused ? el('p', {className: 'alert'}, 'Die BMS-Abfrage ist pausiert. Unter „Einrichten“ kannst du sie fortsetzen.') : null,
+  return [state.paused ? el('p', {className: 'alert'}, (state.sniff.active ? 'Das Programm hört am RS485 nur mit und fragt nicht selbst ab.' : 'Die BMS-Abfrage ist pausiert.') + ' Unter „Einrichten“ kannst du sie fortsetzen.') : null,
     ...errors, el('div', {className: 'packs'}, packs)].filter(Boolean);
 }
 
@@ -499,6 +499,35 @@ function outputText(config, s) {
   return s.ok ? [`Läuft, zuletzt ${age(s.ok)}.` + waiting, 'muted'] : ['Wartet auf Messwerte …', 'muted'];
 }
 
+// Hört zu, während die Gobel-Software am selben RS485 arbeitet.
+function sniffPart() {
+  const s = state.sniff;
+  return el('div', {}, el('h3', {}, 'Gobel-Software mithören'),
+    el('p', {className: 'muted'}, 'Hält die eigene Abfrage an und zeichnet nur auf, was am RS485 geredet wird. Das Programm sendet dabei nichts.'),
+    s.started ? el('p', {id: 'sniff-status', role: 'status'}) : null,
+    el('div', {className: 'row'},
+      s.active ? null : el('button', {onclick: (e) => action(e.target, '', async () => {
+        await api('POST', 'sniff');
+        await refresh();
+        render(true);
+        return 'Mithören läuft. Jetzt die Gobel-Software benutzen.';
+      })}, s.started ? 'Neu mithören (ersetzt die letzte Aufzeichnung)' : 'Mithören starten'),
+      s.started ? el('button', {className: 'main', onclick: (e) => action(e.target, 'Datei wird erstellt …', async () => {
+        const {text} = await api('GET', 'sniff');
+        const url = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
+        el('a', {href: url, download: 'rs485-mitschnitt.txt'}).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return 'Datei gespeichert.';
+      })}, 'Mitschnitt speichern') : null));
+}
+
+function sniffText(s) {
+  if (s.error) return [s.error, 'bad'];
+  const counts = `${s.other} Nachrichten der Gobel-Software samt Antworten, davon ${s.writes} Schreibbefehle. Akkus untereinander: ${s.routine}.`;
+  if (!s.active) return ['Beendet. ' + counts, 'muted'];
+  return [(s.other ? `Läuft, letzte ${age(s.last)}. ` : 'Läuft. ') + counts + (s.full ? ' Der Speicher ist voll, bitte speichern.' : ''), s.other ? '' : 'muted'];
+}
+
 function viewSetup() {
   if (state.access.level < 2) return viewLogin('Zum Konfigurieren ist ein Passwort nötig.');
   if (!draft) draft = structuredClone(state.config);
@@ -540,6 +569,7 @@ function viewSetup() {
         render(true);
         return state.paused ? 'RS485 ist frei. Jetzt kann ein anderes Programm über das Gateway zugreifen.' : 'Abfrage läuft wieder.';
       })}, state.paused ? 'Abfrage fortsetzen' : 'Abfrage pausieren')),
+    state.config.driver === 'rn' ? sniffPart() : null,
     draft.pack_names.length ? el('div', {className: 'row'}, draft.pack_names.map((p) =>
       field('Name für Adresse ' + p.address, p, 'name', {placeholder: 'Akku ' + p.address, maxLength: 40}))) : null);
 
@@ -676,6 +706,7 @@ function render(force) {
     status.textContent = gatewayText();
     status.className = state.gateway_error ? 'bad' : 'muted';
   }
+  if ($('sniff-status')) [$('sniff-status').textContent, $('sniff-status').className] = sniffText(state.sniff);
   for (const id of ['influx', 'mqtt']) {
     const e = $(id + '-status');
     if (e) [e.textContent, e.className] = outputText(state.config[id], state[id]);

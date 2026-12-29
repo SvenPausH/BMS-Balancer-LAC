@@ -48,6 +48,7 @@ type State struct {
 	Config      Config            `json:"config"`
 	Drivers     []DriverInfo      `json:"drivers"`
 	Paused      bool              `json:"paused"`
+	Sniff       SniffState        `json:"sniff"`
 	Busy        string            `json:"busy"`
 	Gateway     map[string]string `json:"gateway"`
 	GatewayErr  string            `json:"gateway_error"`
@@ -107,6 +108,8 @@ type App struct {
 	nextPoll    time.Time // nur von pollBMS benutzt, wie die beiden folgenden
 	pollGen     int
 	nextSummary time.Time
+
+	sniff sniffer
 
 	busMu sync.Mutex // ein ganzer Lesevorgang am RS485
 }
@@ -234,6 +237,7 @@ func (a *App) SetConfig(cfg Config) error {
 
 // SetPaused gibt den RS485-Bus frei oder nimmt die Abfrage wieder auf.
 func (a *App) SetPaused(paused bool) {
+	a.sniff.stop()
 	a.mu.Lock()
 	a.paused = paused
 	bus := a.rs485
@@ -257,7 +261,7 @@ func (a *App) snapshot() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := State{
-		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Busy: a.busy,
+		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Sniff: a.sniff.snapshot(), Busy: a.busy,
 		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
 		Packs: []PackState{}, BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
 	}
@@ -308,6 +312,15 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 	cfg, bus, paused, gen := a.cfg, a.rs485, a.paused, a.generation
 	a.mu.Unlock()
 	driver := bms.ByID(cfg.Driver)
+	if paused && a.sniff.snapshot().Active {
+		return a.listenOnly(func(handle func([]byte)) error {
+			if err := bus.Connect(ctx); err != nil {
+				return err
+			}
+			bus.Listen(ctx, 250*time.Millisecond, handle)
+			return nil
+		})
+	}
 	if cfg.Gateway == "" || driver == nil || paused {
 		return time.Second
 	}

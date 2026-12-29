@@ -219,6 +219,23 @@ func (r *RS485) Query(ctx context.Context, request []byte, extract func([]byte) 
 	}
 }
 
+// Connect stellt die Verbindung her, ohne etwas an die BMS zu senden.
+func (r *RS485) Connect(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ended {
+		return errEnded
+	}
+	if r.conn != nil {
+		return nil
+	}
+	c, err := dial(ctx, r.Host, r.Port, r.Key)
+	if err == nil {
+		r.conn = c
+	}
+	return err
+}
+
 // Listen hoert hoechstens d lang nur zu. Ohne bestehende Verbindung wartet es.
 func (r *RS485) Listen(ctx context.Context, d time.Duration, handle func([]byte)) {
 	r.mu.Lock()

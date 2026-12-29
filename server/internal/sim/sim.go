@@ -288,6 +288,17 @@ func unhex(s string) []byte {
 	return b
 }
 
+// Inject sendet Daten an den RS485-Client, als redete ein anderes Programm am Bus.
+func (g *Gateway) Inject(b []byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, c := range g.conns {
+		if c.LocalAddr().(*net.TCPAddr).Port == g.RS485Port {
+			c.Write(b)
+		}
+	}
+}
+
 // MAC liefert die Adresse des simulierten Balancers i (ab 1).
 func MAC(i int) string { return fmt.Sprintf("3c:a5:51:00:00:%02x", i) }
 

@@ -27,7 +27,7 @@ werden an echter Hardware gelesen.
 |---|---|---|
 | 1 | RN150 und Neey lesen und anzeigen | fertig |
 | 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
-| 3 | Neey einstellen | fertig, bisher nur mit Simulator getestet |
+| 3 | Neey einstellen | fertig, an echter Hardware bestätigt |
 | 4 | RN150 einstellen | offen |
 | 5 | weitere BMS | nur lesen, mit Beispieldaten geprüft, an keinem echten BMS getestet |
 
@@ -279,6 +279,12 @@ pausieren“ gibt den RS485-Port frei (TCP 2485, transparent). Auf dem Windows-R
 braucht es dafür ein Programm, das einen virtuellen COM-Port mit diesem TCP-Port
 verbindet. Das ist noch nicht getestet. Der Weg über den bisherigen
 USB-RS485-Adapter funktioniert weiter, solange das Gateway pausiert ist.
+
+**Mithören:** Hängt die Gobel-Software über ihren eigenen Adapter am selben RS485 wie der
+ESP32, zeichnet „Einrichten“, Punkt 2, „Mithören starten“ ihre Befehle und die Antworten
+der BMS auf. Das Programm sendet dabei nichts. Zählt die Anzeige keine Nachrichten der
+Gobel-Software, hängt deren Adapter nicht am selben Bus. Der Mitschnitt liegt nur im
+Arbeitsspeicher, also vor dem Beenden speichern.
 
 Eigene Linux-Werkzeuge kommen so an den Bus:
 
