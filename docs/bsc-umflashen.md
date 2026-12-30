@@ -9,7 +9,7 @@ einem Chip mit BSC.
 | Frage | Passt | Passt nicht |
 |---|---|---|
 | Chip | ESP32 (WROOM-32, WROOM-32E) mit mindestens 4 MB Flash | ESP32-S3, zum Beispiel LilyGO T-Connect |
-| RS485-Wandler | schaltet die Richtung selbst um (Anschlüsse VCC, GND, TXD, RXD) | hat DE/RE-Anschlüsse, die am ESP32 hängen: Das kann die Firmware 0.1.4 nicht |
+| RS485-Wandler | schaltet die Richtung selbst um (Anschlüsse VCC, GND, TXD, RXD) | hat DE/RE-Anschlüsse, die am ESP32 hängen: Das kann die Firmware bisher nicht |
 | Pins | siehe Tabelle unten, auf der Webseite des Gateways einstellbar | |
 
 Pins der BSC-Hardware laut [Quellcode](https://github.com/shining-man/bsc_fw/blob/main/include/defines.h):
@@ -74,11 +74,11 @@ Die Datei enthält das WLAN-Passwort, also nicht weitergeben.
 
 ```
 ~/esptool/bin/esptool.py --port /dev/ttyUSB0 --baud 460800 erase_flash
-~/esptool/bin/esptool.py --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 esp32-gateway-0.1.4-komplett.bin
+~/esptool/bin/esptool.py --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 esp32-gateway-0.1.5-komplett.bin
 ```
 
 Am Ende muss `Hash of data verified.` stehen. Die Datei enthält Bootloader,
-Speicheraufteilung und Firmware. `esp32-firmware-0.1.4.bin` ist nur für das Update über die
+Speicheraufteilung und Firmware. `esp32-firmware-0.1.5.bin` ist nur für das Update über die
 Webseite und gehört nicht an die Adresse 0.
 
 ## 5. Einrichten
@@ -103,9 +103,12 @@ Danach laufen Firmware, WLAN und Einstellungen wieder wie zum Zeitpunkt der Sich
 ## Ohne USB über die BSC-Webseite
 
 Die Speicheraufteilung passt: Das Gateway braucht 1,07 MiB, das BSC hat je Firmware 1,5 MiB
-Platz (neuere Aufteilung: 1,69 MiB). `esp32-firmware-0.1.4.bin` ließe sich also unter
+Platz (neuere Aufteilung: 1,69 MiB). `esp32-firmware-0.1.5.bin` ließe sich also unter
 `http://<Adresse des BSC>/settings/webota/` hochladen. Zurück ginge es mit der OTA-Datei des
 BSC über die Webseite des Gateways.
 
-Das ist nur die zweite Wahl: Es gibt vorher keine vollständige Sicherung, und startet das
-Gateway nicht, hilft doch nur noch USB.
+Trotzdem besser per Kabel. Der Bootloader des BSC bleibt bei diesem Weg auf dem Chip, und er
+beherrscht den Rückfall auf die alte Firmware nicht: Stürzt das Gateway beim Start ab, versucht
+er es endlos weiter (im Emulator so geprüft), und dann hilft nur noch USB. Das gilt auch für
+alle späteren Updates über die Webseite. Außerdem gibt es vorher keine vollständige Sicherung.
+Beim Aufspielen per Kabel kommt der passende Bootloader mit, danach funktioniert der Rückfall.

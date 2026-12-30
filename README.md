@@ -99,6 +99,8 @@ Strg+C beendet das Programm. Wer Go installiert hat, kann stattdessen im Ordner
   Takt der Abfrage, die Leitung zum Beispiel auf GPIO26 legen und dort eintragen.
   Bei neuer Verdrahtung gleich GPIO26 (RX) und GPIO27 (TX) nehmen.
 - Es darf nur ein Gerät am RS485 fragen. Das BSC also vorher abklemmen.
+- Refinergy RN150 mit mehreren RS485-Buchsen: Laut Praxistest hängen B und C am selben Bus,
+  über den die Akkus auch untereinander reden. A ist davon getrennt und deshalb ruhiger.
 
 ### Linux auf den USB-Seriell-Adapter vorbereiten
 
@@ -450,7 +452,8 @@ Firmware ab 0.1.5:
 - Im Betrieb schreibt das Gateway nichts in den Flash, nur beim Speichern der Einstellungen
   und beim Update. Gespeicherte Einstellungen liest es zur Kontrolle zurück.
 - Eine über die Webseite eingespielte Firmware läuft zuerst auf Probe. Stürzt sie ab oder
-  findet sie das WLAN nicht, kommt beim nächsten Start die vorige zurück. Nach dem Update den
+  findet sie das WLAN nicht, kommt beim nächsten Start die vorige zurück. Das klappt nur
+  mit dem Bootloader des Gateways, also wenn es einmal per Kabel aufgespielt wurde. Nach dem Update den
   Strom deshalb etwa zwei Minuten lang nicht abschalten.
 - Die Statusseite zeigt den größten freien Speicherblock. Liegt er eine Minute lang unter
   10 kB, startet das Gateway geordnet neu.
