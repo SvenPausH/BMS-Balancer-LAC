@@ -35,7 +35,7 @@
 
 #include "pairing.h"
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.3.0"
 // Daran erkennt das Go-Programm eine passende Datei und ihre Version.
 static const char FW_MARKER[] = "BMS-GATEWAY-FIRMWARE=" FW_VERSION;
 static const uint16_t PORT_RS485 = 2485;
@@ -327,37 +327,93 @@ static void rs485Loop() {
 // Befehle vom Go-Programm (je eine Zeile):
 //   INFO                  Antwort: INFO fw=.. uptime=.. heap=.. block=.. rssi=.. usw.
 //   SCAN <sekunden>       Antwort: DEV <mac> <adresstyp> <rssi> <name> ..., SCANEND
-//   CONN <mac> <typ>      Antwort: CONNECTED oder ERR <text>
+//   CONN <mac> <typ>      waehlt ein Geraet aus, Antwort: CONNECTED oder ERR <text>
 //   TX <hex>              schreibt auf Characteristic FFE1; bei Fehler ERR <text>
-//   DISC                  Antwort: DISCONNECTED
+//   DISC                  beendet die Auswahl, Antwort: DISCONNECTED
+//   HOLD <mac>/<typ> ...  diese Geraete dauerhaft verbinden, Antwort: HOLDING <anzahl>
+//   FREE <sekunden>       alle so lange loslassen, 0 = wieder verbinden, Antwort: OK
 // Unaufgefordert: RX <hex> (Benachrichtigung), DISCONNECTED (Verbindung weg)
+//
+// Gehalten wird unabhaengig vom Go-Programm: Die HOLD-Liste steht im Flash.
+// CONN und DISC bauen bei einem gehaltenen Geraet nichts auf oder ab. Alle
+// anderen Geraete werden wie frueher nur fuer die Dauer der Auswahl verbunden.
+// Verschwindet das Go-Programm mitten in einer Auswahl oder gibt es sie nach
+// einer Zeitueberschreitung auf, wird auch ein gehaltenes Geraet neu verbunden.
 
 struct BleChunk {
   uint16_t len;
   uint8_t data[250];
 };
 
+struct BleLink {
+  enum State : uint8_t { IDLE, CONNECTING, READY, CLOSING };
+  NimBLEClient *client = nullptr;
+  NimBLERemoteCharacteristic *chr = nullptr;
+  NimBLEAddress addr;
+  volatile State state = IDLE;
+  bool held = false;       // dauerhaft verbinden
+  uint8_t fails = 0;       // vergebliche Versuche hintereinander
+  uint32_t since = 0;      // Beginn von CONNECTING oder CLOSING
+  uint32_t retryAt = 0;    // vorher kein neuer Versuch
+  // Setzt der Bluetooth-Stack, ausgewertet wird im Bluetooth-Task.
+  volatile bool up = false, failed = false, ended = false;
+  volatile int reason = 0;
+};
+
+// Anzahl der Verbindungen aus platformio.ini. Laut Espressif laufen drei
+// stabil, technisch gehen neun.
+static const uint8_t LINKS = NIMBLE_MAX_CONNECTIONS;
+static const uint32_t LINK_MIN_BLOCK = 24 * 1024;  // darunter keine weitere Dauerverbindung
+static const uint32_t LINK_RETRY_MS = 30UL * 1000;
+static const uint32_t FREE_MAX_S = 30 * 60;
+
 static WiFiServer bleServer(PORT_BLE, 2);
 static WiFiClient bleTcp;
 static QueueHandle_t bleQueue;
-static NimBLEClient *bleClient = nullptr;
-static NimBLERemoteCharacteristic *bleChar = nullptr;
-static volatile bool bleLost = false;
-static volatile bool bleLinkEnded = true;  // die Funkverbindung ist wirklich beendet
+static BleLink links[LINKS];
+static NimBLEAddress holdList[LINKS];
+static volatile uint8_t holdCount = 0;
+static BleLink *selected = nullptr;   // damit redet das Go-Programm gerade
+static BleLink *discReply = nullptr;  // DISCONNECTED melden, sobald getrennt
+static bool wantedOpen = false;       // CONN wartet auf eine Verbindung
+static NimBLEAddress wanted;
+static int scanWanted = 0;
+static uint8_t bleStuck = 0;
+static NimBLERemoteCharacteristic *volatile notifyFrom = nullptr;
+static volatile uint32_t freeUntil = 0;  // 0 = nicht freigegeben
 static volatile bool bleTcpConnected = false;
 static volatile uint32_t bleTcpPeer = 0;  // IP des Go-Programms, fuer die Statusseite
-static volatile bool neeyConnected = false;
+static volatile bool bleBusy = false;     // gerade kein guter Moment fuer eine WLAN-Suche
+static volatile bool neeySelected = false;
+static volatile bool wifiScanning = false;
+static volatile bool flashBusy = false;   // Firmware wird empfangen
 static volatile uint32_t bleDropped = 0;
+static volatile uint32_t linkDrops = 0;   // ungewollt verlorene Dauerverbindungen
 
-class ClientEvents : public NimBLEClientCallbacks {
-  void onDisconnect(NimBLEClient *, int) override {
-    bleLost = true;
-    bleLinkEnded = true;
+static bool due(uint32_t at) { return (int32_t)(millis() - at) >= 0; }
+
+static uint32_t freeLeft() {
+  uint32_t until = freeUntil;
+  return until && !due(until) ? (until - millis() + 999) / 1000 : 0;
+}
+
+class LinkEvents : public NimBLEClientCallbacks {
+ public:
+  BleLink *link = nullptr;
+  void onConnect(NimBLEClient *) override { link->up = true; }
+  void onConnectFail(NimBLEClient *, int reason) override {
+    link->reason = reason;
+    link->failed = true;
+  }
+  void onDisconnect(NimBLEClient *, int reason) override {
+    link->reason = reason;
+    link->ended = true;
   }
 };
-static ClientEvents clientEvents;
+static LinkEvents linkEvents[LINKS];
 
-static void onNotify(NimBLERemoteCharacteristic *, uint8_t *data, size_t len, bool) {
+static void onNotify(NimBLERemoteCharacteristic *chr, uint8_t *data, size_t len, bool) {
+  if (chr != notifyFrom) return;  // nur das ausgewaehlte Geraet
   BleChunk chunk;
   while (len > 0) {
     chunk.len = min(len, sizeof(chunk.data));
@@ -392,22 +448,225 @@ static void bleForward() {
   }
 }
 
-static void bleDisconnect() {
-  bleChar = nullptr;
-  if (bleClient && bleClient->isConnected()) {
-    // isConnected() ist seit NimBLE 2.5 schon falsch, wenn die Trennung erst
-    // beginnt. Eine neue Verbindung wuerde dann abgelehnt.
-    bleLinkEnded = false;
-    bleClient->disconnect();
-    for (int i = 0; i < 600 && !bleLinkEnded; i++) vTaskDelay(pdMS_TO_TICKS(10));
-    vTaskDelay(pdMS_TO_TICKS(50));
-    // Kommt das Ende der Verbindung mehrmals nicht an, haengt der Funkteil.
-    static uint8_t stuck = 0;
-    stuck = bleLinkEnded ? 0 : stuck + 1;
-    if (stuck >= 3) restartNow(WHY_BLE);
+static BleLink *linkOf(const NimBLEAddress &addr) {
+  for (BleLink &l : links)
+    if (l.addr == addr) return &l;
+  return nullptr;
+}
+
+static BleLink *freeLink() {
+  for (BleLink &l : links)
+    if (l.state == BleLink::IDLE && !l.held && !(wantedOpen && l.addr == wanted)) return &l;
+  return nullptr;
+}
+
+static bool isWanted(const BleLink &l) { return wantedOpen && l.addr == wanted; }
+
+static bool inHoldList(const NimBLEAddress &addr) {
+  for (uint8_t i = 0; i < holdCount; i++)
+    if (holdList[i] == addr) return true;
+  return false;
+}
+
+static void linkState(BleLink &l, BleLink::State state) {
+  l.state = state;
+  l.since = millis();
+}
+
+// Die Funkverbindung ist beendet, der Platz wieder benutzbar.
+static void linkIdle(BleLink &l) {
+  linkState(l, BleLink::IDLE);
+  l.chr = nullptr;
+  l.up = l.failed = l.ended = false;
+  l.retryAt = millis() + 500;
+  if (discReply == &l) {
+    discReply = nullptr;
+    bleReply("DISCONNECTED");
   }
-  bleLost = false;
+}
+
+// Trennt oder bricht den Aufbau ab. Fertig ist das erst mit linkIdle.
+static void linkClose(BleLink &l) {
+  if (l.state != BleLink::CONNECTING && l.state != BleLink::READY) return;
+  bool ready = l.state == BleLink::READY;
+  l.chr = nullptr;
+  linkState(l, BleLink::CLOSING);
+  if (ready || l.up) {
+    l.up = false;
+    l.client->disconnect();
+  } else {
+    l.client->cancelConnect();
+  }
+}
+
+static void linkFailed(BleLink &l, const String &text) {
+  if (isWanted(l)) {
+    wantedOpen = false;
+    bleReply("ERR " + text);
+  }
+  if (l.fails < 5) l.fails++;
+  l.retryAt = millis() + min(LINK_RETRY_MS, (uint32_t)1000 << l.fails);
+}
+
+// Mehrmals kein Ende eines Vorgangs: Der Funkteil haengt.
+static void linkStuck() {
+  if (++bleStuck >= 3) restartNow(WHY_BLE);
+}
+
+static void linkSelect(BleLink &l) {
+  wantedOpen = false;
   xQueueReset(bleQueue);
+  selected = &l;
+  notifyFrom = l.chr;
+  bleReply("CONNECTED");
+}
+
+// Beendet die Auswahl. Mit cut wird auch eine Dauerverbindung getrennt.
+static BleLink *linkDeselect(bool cut) {
+  BleLink *l = selected;
+  notifyFrom = nullptr;
+  selected = nullptr;
+  if (!l || (l->held && !cut)) return nullptr;
+  linkClose(*l);
+  return l;
+}
+
+static void linkConnect(BleLink &l) {
+  if (!l.client) {
+    LinkEvents &events = linkEvents[&l - links];
+    l.client = NimBLEDevice::createClient();
+    if (!l.client) return linkFailed(l, "kein Bluetooth-Client");
+    events.link = &l;
+    l.client->setClientCallbacks(&events, false);
+    l.client->setConnectTimeout(8000);
+    // Alle 60 bis 100 ms ein Austausch laesst dem WLAN und den anderen
+    // Verbindungen Luft. Erst 6 Sekunden Stille gelten als Abriss, damit eine
+    // WLAN-Suche keine Verbindung kostet.
+    l.client->setConnectionParams(48, 80, 0, 600);
+  }
+  l.up = l.failed = l.ended = false;
+  linkState(l, BleLink::CONNECTING);
+  if (l.client->connect(l.addr, true, true)) return;
+  int code = l.client->getLastError();
+  linkIdle(l);
+  linkFailed(l, "nicht erreichbar, Code " + String(code));
+  if (code == BLE_HS_EREJECT || code == BLE_HS_EALREADY) linkStuck();
+}
+
+static void linkSetup(BleLink &l) {
+  NimBLERemoteService *service = l.client->getService("FFE0");
+  NimBLERemoteCharacteristic *chr = service ? service->getCharacteristic("FFE1") : nullptr;
+  const char *error = nullptr;
+  if (!chr || !chr->canNotify()) error = "kein Neey (Dienst FFE0/FFE1 fehlt)";
+  else if (!chr->subscribe(true, onNotify)) error = "Benachrichtigung abgelehnt";
+  if (error) {
+    linkFailed(l, error);
+    return linkClose(l);
+  }
+  l.chr = chr;
+  linkState(l, BleLink::READY);
+  l.fails = bleStuck = 0;
+  if (isWanted(l)) linkSelect(l);
+}
+
+static void linkLoop(BleLink &l) {
+  uint32_t took = millis() - l.since;
+  switch (l.state) {
+    case BleLink::IDLE:
+      break;
+    case BleLink::CONNECTING:
+      if (l.failed || l.ended) {
+        int code = l.reason;
+        linkIdle(l);
+        linkFailed(l, "nicht erreichbar, Code " + String(code));
+      } else if (l.up) {
+        linkSetup(l);
+      } else if (took > 20000) {
+        linkFailed(l, "nicht erreichbar, keine Antwort vom Funkteil");
+        linkClose(l);
+      }
+      break;
+    case BleLink::READY:
+      if (!l.ended) break;
+      if (l.held) linkDrops++;
+      if (selected == &l) {
+        linkDeselect(false);
+        bleReply("DISCONNECTED");
+      }
+      linkIdle(l);
+      break;
+    case BleLink::CLOSING:
+      if (l.ended || l.failed) {
+        linkIdle(l);
+      } else if (l.up) {  // kam doch noch zustande
+        l.up = false;
+        l.client->disconnect();
+      } else if (took > 10000) {
+        linkIdle(l);
+        linkStuck();
+      }
+      break;
+  }
+}
+
+static void linksLoop() {
+  if (freeUntil && due(freeUntil)) {
+    freeUntil = 0;
+    for (BleLink &l : links) l.fails = 0;
+  }
+  bool moving = false;
+  for (BleLink &l : links) {
+    linkLoop(l);
+    // Nach jeder Aenderung der Liste loslassen, was nicht mehr dazugehoert.
+    l.held = !freeUntil && inHoldList(l.addr);
+    if (!l.held && selected != &l && !isWanted(l)) linkClose(l);
+    if (scanWanted && l.state == BleLink::CONNECTING && !isWanted(l)) linkClose(l);
+    moving |= l.state == BleLink::CONNECTING || l.state == BleLink::CLOSING;
+  }
+  for (uint8_t i = 0; !freeUntil && i < holdCount; i++) {
+    if (linkOf(holdList[i])) continue;
+    BleLink *l = freeLink();
+    if (!l) break;
+    l->addr = holdList[i];
+    l->held = true;
+    l->fails = 0;
+    l->retryAt = millis();
+  }
+  if (wantedOpen) {
+    BleLink *l = linkOf(wanted);
+    if (!l && (l = freeLink())) {
+      l->addr = wanted;
+      l->fails = 0;
+      l->retryAt = millis();
+    }
+    if (!l && !moving) {
+      wantedOpen = false;
+      bleReply("ERR alle Bluetooth-Verbindungen sind belegt");
+    } else if (l && l->state == BleLink::READY) {
+      linkSelect(*l);
+    }
+  }
+  bleBusy = moving || wantedOpen || scanWanted || selected;
+  neeySelected = selected != nullptr;
+  // Der Funkteil baut immer nur eine Verbindung gleichzeitig auf.
+  if (moving || scanWanted || wifiScanning || flashBusy) return;
+  BleLink *next = nullptr;
+  for (BleLink &l : links) {
+    if (l.state != BleLink::IDLE || !due(l.retryAt)) continue;
+    if (isWanted(l)) {
+      next = &l;
+      break;
+    }
+    // Ein Versuch dauert bis zu 8 Sekunden. Wer zuletzt erreichbar war, kommt
+    // deshalb vor denen, die schon laenger fehlen.
+    if (l.held && (!next || l.fails < next->fails ||
+                   (l.fails == next->fails && (int32_t)(l.retryAt - next->retryAt) < 0)))
+      next = &l;
+  }
+  // Lieber ein Neey weniger als ein Gateway ohne Speicher.
+  if (!next || (!isWanted(*next) && largestBlock() < LINK_MIN_BLOCK)) return;
+  bleBusy = true;
+  linkConnect(*next);
 }
 
 static void bleScan(int seconds) {
@@ -417,40 +676,21 @@ static void bleScan(int seconds) {
   scan->setWindow(50);  // halbe Zeit bleibt frei fuers WLAN
   scan->setMaxResults(60);
   NimBLEScanResults results = scan->getResults(constrain(seconds, 1, 15) * 1000, false);
+  auto report = [](const NimBLEAddress &addr, int rssi, const String &name) {
+    bleReply("DEV " + String(addr.toString().c_str()) + " " + String(addr.getType()) + " " + String(rssi) + " " + name);
+  };
   for (int i = 0; i < results.getCount(); i++) {
     const NimBLEAdvertisedDevice *dev = results.getDevice(i);
     String name = dev->getName().c_str();
     for (unsigned int c = 0; c < name.length(); c++)
       if ((uint8_t)name[c] < 32) name[c] = ' ';
-    bleReply("DEV " + String(dev->getAddress().toString().c_str()) + " " +
-             String(dev->getAddress().getType()) + " " + String(dev->getRSSI()) + " " + name);
+    report(dev->getAddress(), dev->getRSSI(), name);
   }
   scan->clearResults();
+  // Verbundene Geraete melden sich bei einer Suche nicht.
+  for (BleLink &l : links)
+    if (l.state == BleLink::READY && !l.ended) report(l.addr, l.client->getRssi(), "Neey (verbunden)");
   bleReply("SCANEND");
-}
-
-static void bleConnect(const String &mac, int type) {
-  bleDisconnect();
-  if (!bleClient) {
-    bleClient = NimBLEDevice::createClient();
-    if (!bleClient) return bleReply("ERR kein Bluetooth-Client");
-    bleClient->setClientCallbacks(&clientEvents, false);
-    bleClient->setConnectTimeout(8000);
-  }
-  if (!bleClient->connect(NimBLEAddress(std::string(mac.c_str()), type)))
-    return bleReply("ERR nicht erreichbar, Code " + String(bleClient->getLastError()));
-  NimBLERemoteService *service = bleClient->getService("FFE0");
-  NimBLERemoteCharacteristic *chr = service ? service->getCharacteristic("FFE1") : nullptr;
-  if (!chr || !chr->canNotify()) {
-    bleDisconnect();
-    return bleReply("ERR kein Neey (Dienst FFE0/FFE1 fehlt)");
-  }
-  if (!chr->subscribe(true, onNotify)) {
-    bleDisconnect();
-    return bleReply("ERR Benachrichtigung abgelehnt");
-  }
-  bleChar = chr;
-  bleReply("CONNECTED");
 }
 
 static void bleWrite(const String &hex) {
@@ -462,8 +702,70 @@ static void bleWrite(const String &hex) {
     const char pair[3] = {hex[2 * i], hex[2 * i + 1], 0};
     data[i] = strtoul(pair, nullptr, 16);
   }
-  if (!bleChar || !bleClient->isConnected()) return bleReply("ERR nicht verbunden");
-  if (!bleChar->writeValue(data, len, false)) bleReply("ERR Schreiben");
+  if (!selected || selected->ended) return bleReply("ERR nicht verbunden");
+  if (!selected->chr->writeValue(data, len, false)) bleReply("ERR Schreiben");
+}
+
+static String holdText() {
+  String out;
+  for (uint8_t i = 0; i < holdCount; i++) {
+    if (i) out += ' ';
+    out += holdList[i].toString().c_str();
+    out += '/';
+    out += String(holdList[i].getType());
+  }
+  return out;
+}
+
+// Uebernimmt "<mac>/<typ> <mac>/<typ> ...". Bei einem Fehler bleibt die alte Liste.
+static bool holdParse(const String &text) {
+  NimBLEAddress list[LINKS];
+  uint8_t count = 0;
+  for (int at = 0; at < (int)text.length();) {
+    int end = text.indexOf(' ', at);
+    if (end < 0) end = text.length();
+    String item = text.substring(at, end);
+    at = end + 1;
+    if (!item.length()) continue;
+    if (count == LINKS || item.length() != 19 || item[17] != '/' || item[18] < '0' || item[18] > '3') return false;
+    NimBLEAddress addr(std::string(item.substring(0, 17).c_str()), item[18] - '0');
+    if (addr.isNull()) return false;
+    for (uint8_t i = 0; i < count; i++)
+      if (list[i] == addr) return false;
+    list[count++] = addr;
+  }
+  holdCount = 0;
+  for (uint8_t i = 0; i < count; i++) holdList[i] = list[i];
+  holdCount = count;
+  return true;
+}
+
+static void holdLoad() {
+  Preferences p;
+  if (!p.begin("gateway", true)) return;
+  holdParse(p.getString("hold", ""));
+  p.end();
+}
+
+static void holdSave() {
+  Preferences p;
+  if (!p.begin("gateway", false)) return;
+  p.putString("hold", holdText());
+  p.end();
+}
+
+// Geloest vom Go-Programm gehoeren die Balancer niemandem mehr.
+static void holdForget() {
+  Preferences p;
+  if (!p.begin("gateway", false)) return;
+  p.remove("hold");
+  p.end();
+}
+
+static uint8_t heldReady() {
+  uint8_t n = 0;
+  for (const BleLink &l : links) n += l.held && l.state == BleLink::READY;
+  return n;
 }
 
 // Feste Texte, damit auch der Bluetooth-Task sie gefahrlos lesen kann.
@@ -471,15 +773,22 @@ static const char *volatile wifiResult = "-";   // letzter Wechsel: try, ok, now
 static const char *volatile helloResult = "-";  // letzte eigene Meldung beim Go-Programm: ok, failed
 
 static String infoFields() {
-  char s[260];
+  // links: je Geraet der HOLD-Liste eine Ziffer, 1 = verbunden.
+  char states[LINKS + 1] = "-";
+  for (uint8_t i = 0; i < holdCount; i++) {
+    const BleLink *l = linkOf(holdList[i]);
+    states[i] = l && l->state == BleLink::READY ? '1' : '0';
+    states[i + 1] = 0;
+  }
+  char s[360];
   snprintf(s, sizeof(s),
            "fw=%s uptime=%u heap=%u minheap=%u block=%u minblock=%u rssi=%d reset=%d restarts=%u why=%u "
-           "paired=%d trial=%d wifi=%s hello=%s",
+           "paired=%d trial=%d wifi=%s hello=%s maxlinks=%u links=%s free=%u drops=%u",
            FW_VERSION, (unsigned)uptimeSeconds(), (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMinFreeHeap(), (unsigned)largestBlock(),
            (unsigned)min(minBlock, largestBlock()), (int)WiFi.RSSI(), (int)esp_reset_reason(),
            (unsigned)restartLog.count, (unsigned)lastWhy, (int)cfg.paired, (int)onTrial, wifiResult,
-           helloResult);
+           helloResult, (unsigned)LINKS, states, (unsigned)freeLeft(), (unsigned)linkDrops);
   return s;
 }
 
@@ -491,17 +800,42 @@ static void bleHandleLine(String line) {
   if (cmd == "INFO") {
     bleReply("INFO " + infoFields());
   } else if (cmd == "SCAN") {
-    bleScan(arg.toInt());
+    scanWanted = max(1, (int)arg.toInt());
   } else if (cmd == "CONN") {
     int typeAt = arg.indexOf(' ');
     String mac = typeAt < 0 ? arg : arg.substring(0, typeAt);
     if (mac.length() != 17) return bleReply("ERR MAC");
-    bleConnect(mac, typeAt < 0 ? 0 : arg.substring(typeAt + 1).toInt());
+    NimBLEAddress addr(std::string(mac.c_str()), typeAt < 0 ? 0 : arg.substring(typeAt + 1).toInt());
+    if (addr.isNull()) return bleReply("ERR MAC");
+    if (freeUntil) return bleReply("ERR Bluetooth ist gerade freigegeben");
+    if (!selected || !(selected->addr == addr)) linkDeselect(false);
+    selected = nullptr;
+    wanted = addr;
+    wantedOpen = true;
+    // Nicht erst die Pause nach einem Fehlversuch abwarten.
+    BleLink *l = linkOf(addr);
+    if (l && l->state == BleLink::IDLE) l->retryAt = millis();
   } else if (cmd == "TX") {
     bleWrite(arg);
   } else if (cmd == "DISC") {
-    bleDisconnect();
-    bleReply("DISCONNECTED");
+    wantedOpen = false;
+    discReply = linkDeselect(false);
+    if (!discReply) bleReply("DISCONNECTED");
+  } else if (cmd == "HOLD") {
+    String before = holdText();
+    if (!holdParse(arg)) return bleReply("ERR Liste");
+    if (holdText() != before) holdSave();
+    bleReply("HOLDING " + String(holdCount));
+  } else if (cmd == "FREE") {
+    uint32_t seconds = constrain(arg.toInt(), 0L, (long)FREE_MAX_S);
+    wantedOpen = false;
+    linkDeselect(true);
+    freeUntil = seconds ? (millis() + seconds * 1000) | 1 : 0;
+    for (BleLink &l : links) {
+      l.fails = 0;
+      if (l.state == BleLink::IDLE) l.retryAt = millis();
+    }
+    bleReply("OK");
   } else if (cmd.length()) {
     bleReply("ERR unbekannter Befehl");
   }
@@ -531,8 +865,13 @@ static void bleTask(void *) {
       }
     }
     bleTcpConnected = bleTcp && bleTcp.connected();
-    neeyConnected = bleChar != nullptr;
-    if (!bleTcpConnected && bleClient && bleClient->isConnected()) bleDisconnect();
+    if (!bleTcpConnected) {
+      wantedOpen = false;
+      scanWanted = 0;
+      discReply = nullptr;
+      // Mitten im Austausch abgebrochen: Diese Verbindung lieber neu aufbauen.
+      if (selected) linkDeselect(true);
+    }
 
     if (bleTcpConnected && bleTcp.available()) {
       char c = bleTcp.read();
@@ -546,11 +885,13 @@ static void bleTask(void *) {
       if (bleTcp.available()) continue;
     }
     bleForward();
-    if (bleLost) {
-      bleLost = false;
-      if (bleChar) {
-        bleChar = nullptr;
-        bleReply("DISCONNECTED");
+    linksLoop();
+    if (scanWanted) {
+      bool moving = false;
+      for (const BleLink &l : links) moving |= l.state == BleLink::CONNECTING || l.state == BleLink::CLOSING;
+      if (!moving) {
+        bleScan(scanWanted);
+        scanWanted = 0;
       }
     }
     vTaskDelay(pdMS_TO_TICKS(5));
@@ -656,7 +997,7 @@ static void roamLoop() {
   if (scanning) {
     int n = WiFi.scanComplete();
     if (n == WIFI_SCAN_RUNNING && millis() - lastScan < 20000) return;
-    scanning = false;
+    scanning = wifiScanning = false;
     int best = -127;
     for (int i = 0; i < n; i++)
       if (WiFi.SSID(i) == cfg.ssid) best = max(best, (int)WiFi.RSSI(i));
@@ -675,12 +1016,15 @@ static void roamLoop() {
   }
   if (!weakSince) weakSince = millis() | 1;
   if (millis() - weakSince < ROAM_WEAK_MS || (lastScan && millis() - lastScan < ROAM_PAUSE_MS)) return;
-  if (neeyConnected) {  // lieber zwischen zwei Balancern
+  // Bestehende Verbindungen zu Balancern vertragen sich mit der Suche, ein
+  // Aufbau oder laufender Austausch weniger.
+  if (bleBusy) {
     lastCheck = millis() - 4500;
     return;
   }
   lastScan = millis() | 1;
-  scanning = WiFi.scanNetworks(true, false, false, 120) == WIFI_SCAN_RUNNING;
+  wifiScanning = true;
+  scanning = wifiScanning = WiFi.scanNetworks(true, false, false, 120) == WIFI_SCAN_RUNNING;
 }
 
 static void wifiLoop() {
@@ -781,8 +1125,11 @@ static void pageStatus() {
   row("BMS (RS485)", rs485Client && rs485Client.connected()
                          ? "wird genutzt von " + rs485Client.remoteIP().toString()
                          : String("keine Abfrage aktiv"));
-  row("Neey (Bluetooth)", neeyConnected ? "Balancer wird gerade gelesen"
-                                        : "gerade keiner verbunden");
+  row("Neey (Bluetooth)",
+      freeLeft()  ? "f&uuml;r die Handy-App freigegeben, noch " + String((freeLeft() + 59) / 60) + " min"
+      : holdCount ? String(heldReady()) + " von " + String(holdCount) + " dauerhaft verbunden, " +
+                        String(linkDrops) + " Abrisse seit dem Start"
+                  : String(neeySelected ? "Balancer wird gerade gelesen" : "gerade keiner verbunden"));
   row("Firmware", String(FW_VERSION) + (onTrial ? " (auf Probe, gleich best&auml;tigt)" : ""));
   uint32_t up = uptimeSeconds() / 60;
   row("Laufzeit", String(up / 1440) + " Tage " + String(up / 60 % 24) + " h " + String(up % 60) + " min");
@@ -801,8 +1148,7 @@ static void pageStatus() {
   row("RS485 Bytes", "gesendet " + String(rs485Tx) + ", empfangen " + String(rs485Rx));
   row("Zugriff", cfg.paired ? "<b>fest mit dem Go-Programm verbunden</b>, hier nur Anzeige" :
                  cfg.key.length() ? "mit Schl&uuml;ssel gesch&uuml;tzt" : "offen f&uuml;r alle im Netz");
-  h += "</table><p>Ein Balancer wird nur kurz zum Lesen verbunden. Die Seite aktualisiert sich "
-       "alle 5 Sekunden.<p>";
+  h += "</table><p>Die Seite aktualisiert sich alle 5 Sekunden.<p>";
   h += cfg.paired ? "Einstellungen und Update gehen nur noch im Go-Programm. L&ouml;sen: dort auf "
                     "&bdquo;Verbindung l&ouml;sen&ldquo;, oder hier den Taster BOOT (IO0) im Betrieb 10 "
                     "Sekunden halten, oder f&uuml;nfmal hintereinander den Strom f&uuml;r etwa 4 Sekunden "
@@ -890,7 +1236,7 @@ static void updateUpload() {
   HTTPUpload &up = web.upload();
   esp_task_wdt_reset();
   if (up.status == UPLOAD_FILE_START) {
-    updateAllowed = !cfg.paired && web.authenticate("admin", cfg.devPass.c_str());
+    flashBusy = updateAllowed = !cfg.paired && web.authenticate("admin", cfg.devPass.c_str());
     if (updateAllowed) {
       trialPassed();
       Update.begin(UPDATE_SIZE_UNKNOWN);
@@ -903,14 +1249,14 @@ static void updateUpload() {
     Update.end(true);
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     Update.abort();
-    updateAllowed = false;
+    flashBusy = updateAllowed = false;
   }
 }
 
 static void actionUpdate() {
   if (locked() || !authorized()) return;
   bool ok = updateAllowed && Update.isFinished() && !Update.hasError();
-  updateAllowed = false;
+  flashBusy = updateAllowed = false;
   if (!ok) return finish(500, "Update fehlgeschlagen, die alte Firmware bleibt aktiv.");
   finish(200, "Update eingespielt. Das Gateway startet neu.");
   restartPending = WHY_UPDATE;
@@ -1057,6 +1403,7 @@ static std::string runCommand(pairing::Fields &f) {
     next.key = "";
     next.paired = false;
     if (!saveSettings(next)) return "error=Speichern fehlgeschlagen\n";
+    holdForget();
     trialPassed();
     restartPending = WHY_UNPAIRED;
     return "ok=1\n";
@@ -1144,6 +1491,7 @@ static void firmwareUpload() {
     Update.abort();
     fwUpload.receiving = false;
   }
+  flashBusy = fwUpload.receiving;
 }
 
 static void firmwareDone() {
@@ -1210,6 +1558,7 @@ static void releaseHere() {
   next.paired = false;
   next.devPass = DEFAULT_PASSWORD;
   saveSettings(next);
+  holdForget();
   trialPassed();
   restartNow(WHY_RELEASED);
 }
@@ -1318,6 +1667,7 @@ void setup() {
   restartInit();
   trialInit();
   loadSettings();
+  holdLoad();
   marksInit();
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   Serial.printf("\n%s, Reset-Grund %d\n", FW_MARKER, (int)esp_reset_reason());

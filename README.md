@@ -255,7 +255,8 @@ nicht belegt. Bytes mit unklarer Bedeutung zeigt es roh an.
 
 ### ESP32 fest verbinden
 
-> Noch neu: Die Abläufe sind im Emulator geprüft, aber noch nicht an einem echten ESP32.
+> Noch neu: Das Verbinden selbst klappt an einem echten ESP32. WLAN-Wechsel, Firmware-Update
+> über das Go-Programm und das Lösen am Gerät sind bisher nur im Emulator geprüft.
 
 Ab Firmware 0.2.0. Das Programm sieht nach, was unter der IP-Adresse antwortet, und fragt:
 „Dauerhaft verbinden?“ Dann tauschen beide einen Schlüssel aus. Abtippen muss ihn niemand. Hat
@@ -339,6 +340,28 @@ geschrieben:
 Die Sicherungen liegen in `data/neey-sicherungen.jsonl`. Die Seite kann sie wieder ins
 Formular laden. Beschreibbar sind GW-/EK-24S4EB und EK-24S10EB, andere Modelle zeigt das
 Programm nur an.
+
+### Neeys dauerhaft verbinden
+
+> Noch neu: im Emulator geprüft, aber noch nicht an einem echten ESP32.
+
+Ein Neey nimmt nur eine Bluetooth-Verbindung an. Ab Firmware 0.3.0 hält der ESP32 deshalb alle
+eingetragenen Neeys dauerhaft verbunden. Solange die Verbindung steht, kommt niemand sonst mit
+der Handy-App an sie heran. Das gilt auch, wenn das Go-Programm gerade nicht läuft. Reißt eine
+Verbindung ab, baut der ESP32 sie sofort wieder auf.
+
+- **Handy-App benutzen:** Unter „Neey-Einstellungen“ auf „Bluetooth 10 Minuten freigeben“
+  drücken. So lange liest das Programm keine Neey-Werte. Danach verbindet der ESP32 von selbst
+  wieder, mit „Jetzt wieder verbinden“ auch früher. Vorher die Handy-App schließen.
+- **Bis zu vier Neeys** hält ein ESP32 dauerhaft. Bei mehr als vier hält er die ersten drei und
+  liest die übrigen abwechselnd. Diese sind dazwischen frei.
+- **Kein vollständiger Schutz:** Ohne Strom, beim Neustart des ESP32 und direkt nach einem
+  Abriss sind die Neeys kurz frei.
+- **Zweiter ESP32:** Zwei ESP32 können denselben Neey nicht gleichzeitig halten. Beim Umzug auf
+  einen anderen ESP32 gibt das Programm die Neeys am alten frei, sofern es ihn noch erreicht.
+  Sonst den alten ausschalten.
+
+Mit älterer Firmware liest das Programm wie bisher: verbinden, lesen, trennen.
 
 ## 4. InfluxDB und MQTT
 
@@ -506,10 +529,16 @@ und liegt nur im Arbeitsspeicher. Nach einem Neustart des Programms ist sie weg.
   weiteren Akkus sucht. Stoßen zwei Abfragen zusammen, wiederholt es die eigene.
 - Hängt die Firmware länger als 90 Sekunden, startet der Watchdog den ESP32 neu.
   Der Grund des letzten Neustarts steht als Klartext auf der Seite "Protokoll".
-- Das Gateway verbindet immer nur einen Neey, liest ihn und trennt wieder.
 - Nach 15 Minuten ohne WLAN startet es neu.
 - Hat der ESP32 keinen Strom mehr, merkt das Programm das auch am RS485 nach etwa 20 Sekunden
   (ab 0.10.0, vorher bis zu 16 Minuten).
+
+Firmware ab 0.3.0:
+
+- Bis zu vier Neeys bleiben dauerhaft verbunden. Antwortet ein Neey nicht, versucht es der
+  ESP32 in wachsenden Abständen bis 30 Sekunden. Wird der Speicher knapp, baut er keine neue
+  Verbindung auf. Hängt das Bluetooth, startet er sich neu. Wie oft eine Verbindung abgerissen
+  ist, steht auf seiner Webseite.
 
 Firmware ab 0.2.0:
 

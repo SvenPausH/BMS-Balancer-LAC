@@ -122,6 +122,9 @@ func (a *App) WriteNeey(ctx context.Context, mac string, before, want neey.Value
 	if err != nil {
 		return nil, err
 	}
+	if a.NeeyFree() {
+		return nil, errors.New("Bluetooth ist gerade für die Handy-App freigegeben. Bitte zuerst wieder verbinden")
+	}
 	var changes []neey.Field
 	var old neey.Values
 	wrote := false
@@ -170,8 +173,8 @@ func (a *App) WriteNeey(ctx context.Context, mac string, before, want neey.Value
 		return nil, writeErr
 	}
 
-	// In einer neuen Verbindung ruecklesen: So gilt nur, was das Geraet auch
-	// behalten hat, und es klappt auch nach einem Abbruch.
+	// Danach neu auslesen: So gilt nur, was das Geraet auch behalten hat, und es
+	// klappt auch nach einem Abbruch.
 	actual := neey.Values(nil)
 	var readErr error
 	for try := 0; try < 2 && actual == nil; try++ {
