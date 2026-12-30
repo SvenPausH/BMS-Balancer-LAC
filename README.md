@@ -255,6 +255,8 @@ nicht belegt. Bytes mit unklarer Bedeutung zeigt es roh an.
 
 ### ESP32 fest verbinden
 
+> Noch neu: Die Abläufe sind im Emulator geprüft, aber noch nicht an einem echten ESP32.
+
 Ab Firmware 0.2.0. Das Programm sieht nach, was unter der IP-Adresse antwortet, und fragt:
 „Dauerhaft verbinden?“ Dann tauschen beide einen Schlüssel aus. Abtippen muss ihn niemand. Hat
 die Webseite des ESP32 ein eigenes Passwort, fragt das Programm danach.
