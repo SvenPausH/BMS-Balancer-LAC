@@ -6,10 +6,12 @@ import (
 	"errors"
 	"flag"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 	_ "time/tzdata" // Zeitzonen auch im leeren Docker-Image
@@ -19,7 +21,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.9.0"
+var version = "0.10.0"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -40,7 +42,7 @@ func main() {
 }
 
 func run(listen, data string, demo int) error {
-	rs485Port, blePort := gateway.PortRS485, gateway.PortBLE
+	rs485Port, blePort, webPort := gateway.PortRS485, gateway.PortBLE, gateway.PortWeb
 	if demo > 0 {
 		g, err := sim.Start(min(demo, 16), 1)
 		if err != nil {
@@ -48,7 +50,7 @@ func run(listen, data string, demo int) error {
 		}
 		defer g.Close()
 		g.Noisy.Store(true)
-		rs485Port, blePort = g.RS485Port, g.BLEPort
+		rs485Port, blePort, webPort = g.RS485Port, g.BLEPort, g.WebPort
 		// Die Demo darf echte Einstellungen nicht anfassen.
 		if data, err = os.MkdirTemp("", "bms-demo"); err != nil {
 			return err
@@ -59,7 +61,10 @@ func run(listen, data string, demo int) error {
 	if err != nil {
 		return err
 	}
-	a.Version, a.Demo = version, demo > 0
+	a.Version, a.Demo, a.WebPort = version, demo > 0, webPort
+	if _, port, err := net.SplitHostPort(listen); err == nil {
+		a.ListenPort, _ = strconv.Atoi(port)
+	}
 	if demo > 0 {
 		cfg := app.Config{Gateway: "127.0.0.1", Driver: "rn"}
 		for i := 1; i <= min(demo, 16); i++ {

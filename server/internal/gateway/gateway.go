@@ -25,7 +25,10 @@ const (
 	PortBLE   = 2486
 )
 
-const dialTimeout = 4 * time.Second
+const (
+	dialTimeout = 4 * time.Second
+	deadAfter   = 15 * time.Second // so lange darf der Empfang unbestaetigt bleiben
+)
 
 func dial(ctx context.Context, host string, port int, key string) (net.Conn, error) {
 	d := net.Dialer{Timeout: dialTimeout, KeepAlive: 10 * time.Second}
@@ -33,6 +36,7 @@ func dial(ctx context.Context, host string, port int, key string) (net.Conn, err
 	if err != nil {
 		return nil, fmt.Errorf("Gateway nicht erreichbar: %w", err)
 	}
+	limitSilence(c, deadAfter)
 	if key != "" {
 		if err := authenticate(c, port, key); err != nil {
 			c.Close()
@@ -69,7 +73,7 @@ func authenticate(c net.Conn, port int, key string) error {
 	}
 	nonce, ok := strings.CutPrefix(line(), "AUTH ")
 	if !ok {
-		return errors.New("ESP32 fragt nicht nach dem Schlüssel. Er ist dort nicht eingetragen oder die Firmware ist älter als 0.1.4")
+		return errors.New("ESP32 fragt nicht nach dem Schlüssel. Die Verbindung wurde am Gerät gelöst, der Schlüssel dort nie eingetragen oder die Firmware ist älter als 0.1.4")
 	}
 	if _, err := io.WriteString(c, "AUTH "+KeyProof(key, nonce, port)+"\n"); err != nil {
 		return fmt.Errorf("Anmeldung am ESP32: %w", err)
@@ -334,7 +338,7 @@ func (r *RS485) exchange(e *Exchange, extract func([]byte) []byte) ([]byte, erro
 func (r *RS485) lost(err error) error {
 	r.drop()
 	if errors.Is(err, io.EOF) {
-		return errors.New("Gateway hat die Verbindung beendet (RS485 von einem anderen Programm belegt?)")
+		return errors.New("Gateway hat die Verbindung beendet (ESP32 ausgefallen oder RS485 von einem anderen Programm belegt?)")
 	}
 	return fmt.Errorf("Verbindung zum Gateway verloren: %w", err)
 }

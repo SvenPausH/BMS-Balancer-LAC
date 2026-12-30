@@ -18,18 +18,20 @@ import (
 
 // Config sind die gespeicherten Einstellungen des Programms.
 type Config struct {
-	Gateway      string        `json:"gateway"`       // IP-Adresse oder Name des ESP32
-	GatewayKey   string        `json:"gateway_key"`   // Schluessel fuer die Datenports des ESP32
-	Driver       string        `json:"driver"`        // Treiber-Kennung, leer = noch nicht gesucht
-	Addresses    []int         `json:"addresses"`     // abzufragende BMS-Adressen
-	Balancers    []BalancerRef `json:"balancers"`     // Neey-Balancer
-	PackNames    []PackName    `json:"pack_names"`    // eigene Namen der Akkus
-	BMSSeconds   int           `json:"bms_seconds"`   // Abfrageabstand
-	NeeySeconds  int           `json:"neey_seconds"`  // Abfrageabstand
-	RS485TimeoMS int           `json:"rs485_timeout"` // Wartezeit auf eine Antwort in ms
-	Influx       InfluxConfig  `json:"influx"`
-	MQTT         MQTTConfig    `json:"mqtt"`
-	Access       AccessConfig  `json:"access"`
+	Gateway           string        `json:"gateway"`             // IP-Adresse oder Name des ESP32
+	GatewayKey        string        `json:"gateway_key"`         // Schluessel fuer die Datenports des ESP32
+	GatewayPaired     bool          `json:"gateway_paired"`      // fest verbunden, der Schluessel ist ausgehandelt
+	SkipFirmwareCheck bool          `json:"skip_firmware_check"` // nicht auf GitHub nach neuer ESP32-Firmware suchen
+	Driver            string        `json:"driver"`              // Treiber-Kennung, leer = noch nicht gesucht
+	Addresses         []int         `json:"addresses"`           // abzufragende BMS-Adressen
+	Balancers         []BalancerRef `json:"balancers"`           // Neey-Balancer
+	PackNames         []PackName    `json:"pack_names"`          // eigene Namen der Akkus
+	BMSSeconds        int           `json:"bms_seconds"`         // Abfrageabstand
+	NeeySeconds       int           `json:"neey_seconds"`        // Abfrageabstand
+	RS485TimeoMS      int           `json:"rs485_timeout"`       // Wartezeit auf eine Antwort in ms
+	Influx            InfluxConfig  `json:"influx"`
+	MQTT              MQTTConfig    `json:"mqtt"`
+	Access            AccessConfig  `json:"access"`
 }
 
 // InfluxConfig beschreibt die Datenbank. Welche Felder gelten, haengt von der
@@ -95,6 +97,11 @@ func (c Config) forViewer() Config {
 // woandershin, muessen sie neu eingegeben werden: Sonst koennte jeder im
 // Heimnetz sie sich zuschicken lassen.
 func (c *Config) unmask(old Config) error {
+	if c.GatewayPaired = old.GatewayPaired; c.GatewayPaired {
+		// Der ausgehandelte Schluessel gehoert zum ESP32, nicht zu dessen
+		// Adresse, und verlaesst das Programm nie.
+		c.GatewayKey = old.GatewayKey
+	}
 	sameInflux := c.Influx.URL == old.Influx.URL && c.Influx.Insecure == old.Influx.Insecure
 	sameMQTT := c.MQTT.Host == old.MQTT.Host && c.MQTT.Port == old.MQTT.Port && c.MQTT.TLS == old.MQTT.TLS && c.MQTT.Insecure == old.MQTT.Insecure
 	for _, s := range []struct {

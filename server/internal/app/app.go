@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bmsbalancer/internal/bms"
@@ -58,6 +59,8 @@ type State struct {
 	Events      []BMSEvent        `json:"events"` // Auffaelligkeiten, neueste zuerst
 	Influx      OutputState       `json:"influx"`
 	MQTT        OutputState       `json:"mqtt"`
+	GatewayJob  GatewayJob        `json:"gateway_job"`
+	Firmware    FirmwareState     `json:"firmware"`
 }
 
 // DriverInfo beschreibt ein BMS-Protokoll fuer die Auswahl.
@@ -79,8 +82,15 @@ var driverInfos = func() []DriverInfo {
 
 // App haelt Verbindungen und Messwerte.
 type App struct {
-	Version string
-	Demo    bool
+	Version    string
+	Demo       bool
+	WebPort    int // Webseite des ESP32
+	ListenPort int // eigene Oberflaeche
+
+	releaseURL string        // in Tests abweichend
+	jobPause   time.Duration // zwischen zwei Nachfragen beim ESP32
+	gwMu       sync.Mutex    // immer nur ein Vorgang am ESP32
+	adopting   atomic.Bool   // eine gemeldete Adresse wird gerade geprueft
 
 	path               string
 	rs485Port, blePort int
@@ -97,6 +107,11 @@ type App struct {
 	packs      map[int]PackState
 	balancers  map[string]*BalancerState
 	generation int // aendert sich mit jeder neuen Konfiguration
+
+	gwJob       GatewayJob
+	firmware    FirmwareState
+	browserPort int       // unter diesem Port hat ein Browser die Oberflaeche geoeffnet
+	helloTested time.Time // letzter Auftrag, die Selbstmeldung zu pruefen
 
 	influxState OutputState
 	mqttState   OutputState
@@ -126,7 +141,7 @@ func New(path string, rs485Port, blePort int) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{path: path, rs485Port: rs485Port, blePort: blePort,
+	a := &App{path: path, rs485Port: rs485Port, blePort: blePort, WebPort: gateway.PortWeb, releaseURL: releaseURL, jobPause: 3 * time.Second,
 		log: newJournal(filepath.Join(filepath.Dir(path), "protokoll.txt"))}
 	a.log.mirror = a.debug.add
 	a.access = access{cfg: cfg.Access, sessions: map[[32]byte]session{}, failures: map[string]failure{}}
@@ -140,6 +155,7 @@ func (a *App) apply(cfg Config) {
 	// Wurden nur die Ziele geaendert, laeuft die Abfrage ungestoert weiter.
 	before, after := a.cfg, cfg
 	before.Influx, before.MQTT, after.Influx, after.MQTT = InfluxConfig{}, MQTTConfig{}, InfluxConfig{}, MQTTConfig{}
+	before.SkipFirmwareCheck = after.SkipFirmwareCheck
 	if a.rs485 != nil && reflect.DeepEqual(before, after) {
 		a.cfg = cfg
 		return
@@ -274,7 +290,9 @@ func (a *App) snapshot() State {
 		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Sniff: a.sniff.snapshot(), Busy: a.busy,
 		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
 		Packs: []PackState{}, Events: append([]BMSEvent{}, a.events...), BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
+		GatewayJob: a.gwJob, Firmware: a.firmware,
 	}
+	s.Firmware.Newer = newerVersion(s.Firmware.Latest, a.gwInfo["fw"])
 	for k, v := range a.bmsErrors {
 		s.BMSErrors[k] = v
 	}
@@ -305,7 +323,7 @@ func (a *App) Run(ctx context.Context) {
 			}
 		}()
 	}
-	for _, export := range []func(context.Context){a.runInflux, a.runMQTT} {
+	for _, export := range []func(context.Context){a.runInflux, a.runMQTT, a.runFirmwareCheck} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -396,6 +414,10 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 			a.mu.Unlock()
 			return 0
 		}
+		if a.busy == "Firmware-Update" {
+			a.mu.Unlock()
+			return time.Second
+		}
 		state := *a.balancers[ref.MAC]
 		a.mu.Unlock()
 		err := readNeey(ctx, ble, ref, &state)
@@ -459,6 +481,10 @@ func (a *App) checkGateway(ctx context.Context, ble *gateway.BLE, gen int) bool 
 		a.log.note(true, "ESP32 verbunden: %s", describeGateway(info))
 	}
 	a.gwInfo, a.gwErr = info, ""
+	if a.cfg.GatewayPaired && info["hello"] == "-" && time.Since(a.helloTested) > time.Minute {
+		a.helloTested = time.Now()
+		go a.testHello()
+	}
 	return true
 }
 

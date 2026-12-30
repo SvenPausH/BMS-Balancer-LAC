@@ -91,3 +91,5 @@ label.check { display: flex; gap: .5rem; align-items: center; margin: .5rem 0; }
 .group button { margin-top: .5rem; }
 details.card { margin-top: 1.6rem; }
 summary { cursor: pointer; font-weight: 600; }
+.found { border-left: 3px solid var(--accent); padding: .1rem 0 .1rem 1rem; margin: 1rem 0; }
+summary { cursor: pointer; }
