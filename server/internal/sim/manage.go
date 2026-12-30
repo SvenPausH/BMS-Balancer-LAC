@@ -73,6 +73,13 @@ func (g *Gateway) Paired() bool {
 	return g.manage.paired
 }
 
+// ClearPins stellt den Zustand nach dem ersten Aufspielen her: RS485 ist aus.
+func (g *Gateway) ClearPins() {
+	g.manage.mu.Lock()
+	defer g.manage.mu.Unlock()
+	g.manage.fields["rx"], g.manage.fields["tx"] = "", ""
+}
+
 func (m *manage) restart() { m.boot, m.count = m.boot+1, 1 }
 
 func (g *Gateway) firmware() string {
@@ -85,10 +92,14 @@ func (g *Gateway) infoExtra() string {
 	m := &g.manage
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.paired {
-		return " paired=0"
+	pins := " rs485=1"
+	if m.fields["rx"] == "" {
+		pins = " rs485=0"
 	}
-	return fmt.Sprintf(" paired=1 trial=0 wifi=%s hello=%s", m.fields["wifi"], m.fields["hello"])
+	if !m.paired {
+		return pins + " paired=0"
+	}
+	return pins + fmt.Sprintf(" paired=1 trial=0 wifi=%s hello=%s", m.fields["wifi"], m.fields["hello"])
 }
 
 func (g *Gateway) startManage() error {

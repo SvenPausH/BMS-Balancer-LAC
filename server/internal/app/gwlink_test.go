@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -248,4 +249,28 @@ func TestFirmwareUpdate(t *testing.T) {
 		t.Error(j)
 	}
 	waitFor(t, "kein Hinweis mehr", func() bool { return a.Snapshot().Gateway["fw"] == "0.3.10" && !a.Snapshot().Firmware.Newer })
+}
+
+// Nach dem ersten Aufspielen ist RS485 aus, bis jemand die Pins eintraegt.
+func TestPinsNotSet(t *testing.T) {
+	g, a, h := startLinked(t)
+	g.ClearPins()
+	if err := a.Pair(context.Background(), "127.0.0.1", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Hinweis auf fehlende Pins", func() bool { return a.Snapshot().Gateway["rs485"] == "0" })
+	if _, err := a.FindBMS(context.Background(), ""); !errors.Is(err, errNoPins) {
+		t.Fatal(err)
+	}
+	var s map[string]string
+	if call(t, h, "POST", "/api/gateway/settings", "", &s); s["rx"] != "" || s["baud"] != "9600" {
+		t.Fatal(s)
+	}
+	if code := call(t, h, "PUT", "/api/gateway/settings", `{"host":"akku","rx":35,"tx":33,"baud":9600}`, nil); code != 200 {
+		t.Fatal(code)
+	}
+	waitFor(t, "RS485 eingeschaltet", func() bool { return a.Snapshot().Gateway["rs485"] == "1" })
+	if f, err := a.FindBMS(context.Background(), ""); err != nil || len(f.Packs) == 0 {
+		t.Fatal(f, err)
+	}
 }

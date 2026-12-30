@@ -204,6 +204,9 @@ function packCard(p) {
     balancers.map(balancerPart));
 }
 
+// Ab Firmware 0.3.1 bleibt RS485 aus, bis jemand die Pins einträgt.
+const noPins = () => state.gateway && state.gateway.rs485 === '0';
+
 function viewPacks() {
   if (!state.config.gateway) {
     return [el('div', {className: 'card'}, el('h2', {}, 'Noch nicht eingerichtet'),
@@ -229,7 +232,9 @@ function viewPacks() {
   if (!packs.length && !errors.length) {
     errors.push(el('p', {className: 'muted'}, state.config.driver ? 'Warte auf Messwerte …' : 'Noch kein BMS eingerichtet.'));
   }
-  return [state.neey_free ? el('p', {className: 'alert'}, `Bluetooth ist für die Handy-App freigegeben, noch ${minutesLeft()}. So lange kommen von den Balancern keine neuen Werte, und jeder in Reichweite kann sich mit ihnen verbinden.`) : null,
+  return [noPins() ? el('p', {className: 'alert'}, 'Am ESP32 sind die RS485-Pins noch nicht eingestellt, deshalb wird kein BMS gelesen. ',
+    state.config.gateway_paired ? el('a', {href: '#einrichten'}, 'Unter „Einrichten“ eintragen') : 'Trage sie auf der Webseite des ESP32 unter „Einstellungen und Update“ ein.') : null,
+    state.neey_free ? el('p', {className: 'alert'}, `Bluetooth ist für die Handy-App freigegeben, noch ${minutesLeft()}. So lange kommen von den Balancern keine neuen Werte, und jeder in Reichweite kann sich mit ihnen verbinden.`) : null,
     state.paused ? el('p', {className: 'alert'}, (state.sniff.active ? 'Das Programm hört am RS485 nur mit und fragt nicht selbst ab.' : 'Die BMS-Abfrage ist pausiert.') + ' Unter „Einrichten“ kannst du sie fortsetzen.') : null,
     ...recentEvents(), ...errors, el('div', {className: 'packs'}, packs), eventsPart()].filter(Boolean);
 }
@@ -749,7 +754,7 @@ async function loadEsp() {
   mine.loading = true;
   try {
     const s = await api('POST', 'gateway/settings');
-    mine.settings = {host: s.host, rx: Number(s.rx), tx: Number(s.tx), baud: Number(s.baud)};
+    mine.settings = {host: s.host, rx: s.rx && Number(s.rx), tx: s.tx && Number(s.tx), baud: Number(s.baud)};
     mine.wifi.ssid = s.ssid;
     mine.name = s.name;
   } catch (e) {
@@ -849,8 +854,10 @@ function pairedPart() {
         await api('PUT', 'gateway/settings', esp.settings);
         return 'Gespeichert. Der ESP32 startet kurz neu.';
       }), el('h3', {}, 'RS485-Anschluss des ESP32'),
-      el('div', {className: 'row'}, field('RX-Pin (GPIO)', esp.settings, 'rx', {type: 'number', min: 0, max: 39}),
-        field('TX-Pin (GPIO)', esp.settings, 'tx', {type: 'number', min: 0, max: 39}),
+      noPins() ? el('p', {className: 'alert'}, 'Die Pins sind noch nicht eingestellt. So lange ist der Anschluss aus und das BMS wird nicht gelesen.') : null,
+      el('p', {className: 'muted'}, 'Die Pins hängen von der Platine und der Verdrahtung ab. Bei der Platine ESP32_Relay X1 passen RX 35 und TX 33. An GPIO16 hängt dort das Relais.'),
+      el('div', {className: 'row'}, field('RX-Pin (GPIO)', esp.settings, 'rx', {type: 'number', min: 0, max: 39, required: true}),
+        field('TX-Pin (GPIO)', esp.settings, 'tx', {type: 'number', min: 0, max: 39, required: true}),
         field('Baud', esp.settings, 'baud', {type: 'number', min: 1200, max: 115200}),
         field('Name im Netz', esp.settings, 'host', {maxLength: 31, pattern: '[A-Za-z0-9\\-]+', required: true}),
         el('button', {type: 'submit', disabled: running}, 'Speichern'))),

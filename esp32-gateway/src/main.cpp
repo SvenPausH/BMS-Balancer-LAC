@@ -35,7 +35,7 @@
 
 #include "pairing.h"
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.3.1"
 // Daran erkennt das Go-Programm eine passende Datei und ihre Version.
 static const char FW_MARKER[] = "BMS-GATEWAY-FIRMWARE=" FW_VERSION;
 static const uint16_t PORT_RS485 = 2485;
@@ -161,13 +161,19 @@ static void trialPassed() {
 
 // ---------------------------------------------------------------- Einstellungen
 
+// Ohne gespeicherte Pins bleibt der RS485-Anschluss aus. Jede feste Vorgabe kann
+// auf einer fremden Platine etwas schalten, zum Beispiel haengt an der
+// ESP32_Relay X1 das Relais an GPIO16.
+static const uint8_t NO_PIN = 255;
+
 struct Settings {
   String ssid, wifiPass, host, devPass, key;
-  uint8_t rxPin, txPin;
+  uint8_t rxPin, txPin;  // beide NO_PIN: noch nicht eingestellt
   uint32_t baud;
   bool paired;           // key stammt vom Go-Programm, die Webseite ist gesperrt
   uint32_t peer;         // IP des Go-Programms
   uint16_t peerPort[2];  // seine Weboberflaeche: Port aus dem Browser, eigener Port
+  bool hasPins() const { return rxPin != NO_PIN && txPin != NO_PIN; }
 } cfg;
 // key und paired aendern sich nur mit einem Neustart, weil auch der
 // Bluetooth-Task sie liest.
@@ -182,9 +188,11 @@ static void loadSettings() {
   cfg.host = prefs.getString("host", "bms-gateway");
   cfg.devPass = prefs.getString("dpass", DEFAULT_PASSWORD);
   cfg.key = prefs.getString("key", "");
-  // Gleiche Pins wie die erste serielle Schnittstelle der BSC-Firmware.
-  cfg.rxPin = prefs.getUChar("rx", 16);
-  cfg.txPin = prefs.getUChar("tx", 17);
+  // Firmware bis 0.3.0 hat bei jedem Speichern auch die Pins abgelegt, sie gelten
+  // also weiter, auch die fruehere Vorgabe 16/17.
+  cfg.rxPin = prefs.getUChar("rx", NO_PIN);
+  cfg.txPin = prefs.getUChar("tx", NO_PIN);
+  if (!cfg.hasPins()) cfg.rxPin = cfg.txPin = NO_PIN;
   cfg.baud = prefs.getUInt("baud", 9600);
   cfg.paired = prefs.getBool("paired", false) && cfg.key.length();
   cfg.peer = prefs.getUInt("peer", 0);
@@ -201,8 +209,13 @@ static bool saveSettings(const Settings &cfg) {
   prefs.putString("host", cfg.host);
   prefs.putString("dpass", cfg.devPass);
   prefs.putString("key", cfg.key);
-  prefs.putUChar("rx", cfg.rxPin);
-  prefs.putUChar("tx", cfg.txPin);
+  if (cfg.hasPins()) {
+    prefs.putUChar("rx", cfg.rxPin);
+    prefs.putUChar("tx", cfg.txPin);
+  } else {
+    if (prefs.isKey("rx")) prefs.remove("rx");
+    if (prefs.isKey("tx")) prefs.remove("tx");
+  }
   prefs.putUInt("baud", cfg.baud);
   prefs.putBool("paired", cfg.paired);
   prefs.putUInt("peer", cfg.peer);
@@ -210,8 +223,8 @@ static bool saveSettings(const Settings &cfg) {
   prefs.putUShort("port2", cfg.peerPort[1]);
   bool ok = prefs.getString("ssid", "") == cfg.ssid && prefs.getString("wpass", "") == cfg.wifiPass &&
             prefs.getString("host", "") == cfg.host && prefs.getString("dpass", "") == cfg.devPass &&
-            prefs.getString("key", "") == cfg.key && prefs.getUChar("rx", 0) == cfg.rxPin &&
-            prefs.getUChar("tx", 0) == cfg.txPin && prefs.getUInt("baud", 0) == cfg.baud &&
+            prefs.getString("key", "") == cfg.key && prefs.getUChar("rx", NO_PIN) == cfg.rxPin &&
+            prefs.getUChar("tx", NO_PIN) == cfg.txPin && prefs.getUInt("baud", 0) == cfg.baud &&
             prefs.getBool("paired", !cfg.paired) == cfg.paired;
   prefs.end();
   return ok;
@@ -308,13 +321,13 @@ static void rs485Loop() {
     int n = rs485Client.available();
     if (n > 0) {
       n = rs485Client.read(buf, min(n, (int)sizeof(buf)));
-      if (n > 0) {
+      if (n > 0 && cfg.hasPins()) {
         rs485.write(buf, n);
         rs485Tx += n;
       }
     }
   }
-  int n = rs485.available();
+  int n = cfg.hasPins() ? rs485.available() : 0;
   if (n > 0) {
     n = rs485.readBytes(buf, min(n, (int)sizeof(buf)));
     rs485Rx += n;
@@ -783,12 +796,12 @@ static String infoFields() {
   char s[360];
   snprintf(s, sizeof(s),
            "fw=%s uptime=%u heap=%u minheap=%u block=%u minblock=%u rssi=%d reset=%d restarts=%u why=%u "
-           "paired=%d trial=%d wifi=%s hello=%s maxlinks=%u links=%s free=%u drops=%u",
+           "paired=%d trial=%d wifi=%s hello=%s maxlinks=%u links=%s free=%u drops=%u rs485=%d",
            FW_VERSION, (unsigned)uptimeSeconds(), (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMinFreeHeap(), (unsigned)largestBlock(),
            (unsigned)min(minBlock, largestBlock()), (int)WiFi.RSSI(), (int)esp_reset_reason(),
            (unsigned)restartLog.count, (unsigned)lastWhy, (int)cfg.paired, (int)onTrial, wifiResult,
-           helloResult, (unsigned)LINKS, states, (unsigned)freeLeft(), (unsigned)linkDrops);
+           helloResult, (unsigned)LINKS, states, (unsigned)freeLeft(), (unsigned)linkDrops, (int)cfg.hasPins());
   return s;
 }
 
@@ -1122,7 +1135,8 @@ static void pageStatus() {
   // RS485-Kanal erst, wenn es BMS sucht oder abfragt.
   row("Go-Programm", bleTcpConnected ? "<b>verbunden</b>, " + IPAddress(bleTcpPeer).toString()
                                      : String("nicht verbunden"));
-  row("BMS (RS485)", rs485Client && rs485Client.connected()
+  row("BMS (RS485)", !cfg.hasPins() ? "<b>Pins noch nicht eingestellt</b>, der Anschluss ist aus"
+                     : rs485Client && rs485Client.connected()
                          ? "wird genutzt von " + rs485Client.remoteIP().toString()
                          : String("keine Abfrage aktiv"));
   row("Neey (Bluetooth)",
@@ -1143,8 +1157,9 @@ static void pageStatus() {
                              String(ESP.getMinFreeHeap() / 1024) + " kB)");
   row("Gr&ouml;&szlig;ter freier Block", String(largestBlock() / 1024) + " kB (Minimum " +
                                              String(min(minBlock, largestBlock()) / 1024) + " kB)");
-  row("RS485-Anschluss", "RX GPIO" + String(cfg.rxPin) + ", TX GPIO" + String(cfg.txPin) + ", " +
-                   String(cfg.baud) + " Baud");
+  if (cfg.hasPins())
+    row("RS485-Anschluss", "RX GPIO" + String(cfg.rxPin) + ", TX GPIO" + String(cfg.txPin) + ", " +
+                               String(cfg.baud) + " Baud");
   row("RS485 Bytes", "gesendet " + String(rs485Tx) + ", empfangen " + String(rs485Rx));
   row("Zugriff", cfg.paired ? "<b>fest mit dem Go-Programm verbunden</b>, hier nur Anzeige" :
                  cfg.key.length() ? "mit Schl&uuml;ssel gesch&uuml;tzt" : "offen f&uuml;r alle im Netz");
@@ -1183,8 +1198,10 @@ static void pageSetup() {
   field("WLAN-Name", "ssid", cfg.ssid, "maxlength=32 required");
   field("WLAN-Passwort (leer = unver&auml;ndert)", "wpass", "", "type=password maxlength=63");
   field("Name im Netz", "host", cfg.host, "maxlength=31 pattern='[A-Za-z0-9\\-]+'");
-  field("RS485 RX-Pin (GPIO)", "rx", String(cfg.rxPin), "type=number");
-  field("RS485 TX-Pin (GPIO)", "tx", String(cfg.txPin), "type=number");
+  h += "<p>RS485-Pins: Das BMS wird erst gelesen, wenn beide eingetragen sind. Leer bleibt der "
+       "Anschluss aus. Platine ESP32_Relay X1: RX 35, TX 33, nicht 16, dort h&auml;ngt das Relais.";
+  field("RS485 RX-Pin (GPIO)", "rx", cfg.hasPins() ? String(cfg.rxPin) : String(""), "type=number");
+  field("RS485 TX-Pin (GPIO)", "tx", cfg.hasPins() ? String(cfg.txPin) : String(""), "type=number");
   field("RS485 Baud", "baud", String(cfg.baud), "type=number");
   field("Neues Passwort f&uuml;r diese Seite (leer = unver&auml;ndert)", "dpass", "",
         "type=password maxlength=40");
@@ -1201,9 +1218,10 @@ static void pageSetup() {
 
 static void actionSave() {
   if (locked() || !authorized()) return;
-  int rx = web.arg("rx").toInt(), tx = web.arg("tx").toInt();
+  bool noPins = !web.arg("rx").length() && !web.arg("tx").length();
+  int rx = noPins ? NO_PIN : web.arg("rx").toInt(), tx = noPins ? NO_PIN : web.arg("tx").toInt();
   long baud = web.arg("baud").toInt();
-  if (!usablePin(rx, false) || !usablePin(tx, true) || rx == tx)
+  if (!noPins && (!usablePin(rx, false) || !usablePin(tx, true) || rx == tx))
     return finish(400, "Diese Pins sind nicht nutzbar. Nichts gespeichert.");
   if (baud < 1200 || baud > 115200) return finish(400, "Baudrate ung&uuml;ltig. Nichts gespeichert.");
   if (!web.arg("ssid").length()) return finish(400, "WLAN-Name fehlt. Nichts gespeichert.");
@@ -1357,8 +1375,8 @@ static std::string statusText() {
   auto add = [&](const char *name, const std::string &value) { out += "\n" + std::string(name) + "=" + value; };
   add("ssid", (wifiTry.active ? wifiTry.oldSsid : cfg.ssid).c_str());
   add("host", cfg.host.c_str());
-  add("rx", std::to_string(cfg.rxPin));
-  add("tx", std::to_string(cfg.txPin));
+  add("rx", cfg.hasPins() ? std::to_string(cfg.rxPin) : "");
+  add("tx", cfg.hasPins() ? std::to_string(cfg.txPin) : "");
   add("baud", std::to_string(cfg.baud));
   add("wifi", wifiResult);
   add("hello", helloResult);
@@ -1676,8 +1694,10 @@ void setup() {
   esp_task_wdt_init(WDT_SECONDS, true);
   esp_task_wdt_add(nullptr);
 
-  rs485.setRxBufferSize(2048);
-  rs485.begin(cfg.baud, SERIAL_8N1, cfg.rxPin, cfg.txPin);
+  if (cfg.hasPins()) {
+    rs485.setRxBufferSize(2048);
+    rs485.begin(cfg.baud, SERIAL_8N1, cfg.rxPin, cfg.txPin);
+  }
 
   wifiSetup();
   rs485Server.begin();

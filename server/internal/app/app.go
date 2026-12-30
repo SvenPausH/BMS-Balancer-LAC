@@ -358,7 +358,10 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 	a.busMu.Lock()
 	defer a.busMu.Unlock()
 	a.mu.Lock()
-	cfg, bus, paused, gen := a.cfg, a.rs485, a.paused, a.generation
+	cfg, bus, paused, gen, noPins := a.cfg, a.rs485, a.paused, a.generation, a.noPins()
+	if noPins {
+		clear(a.bmsErrors)
+	}
 	a.mu.Unlock()
 	driver := bms.ByID(cfg.Driver)
 	if paused && a.sniff.snapshot().Active {
@@ -370,7 +373,7 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 			return nil
 		})
 	}
-	if cfg.Gateway == "" || driver == nil || paused {
+	if cfg.Gateway == "" || driver == nil || paused || noPins {
 		return time.Second
 	}
 	if now := time.Now(); now.After(a.nextSummary) {
@@ -581,6 +584,12 @@ func exchangeNeey(s *gateway.Session, req []byte, wanted func([]byte) bool) ([]b
 	return found, err
 }
 
+var errNoPins = errors.New("am ESP32 sind die RS485-Pins noch nicht eingestellt")
+
+// noPins meldet, dass der RS485-Anschluss des ESP32 aus ist, weil noch niemand
+// die Pins eingetragen hat (ab Firmware 0.3.1). Der Aufrufer haelt a.mu.
+func (a *App) noPins() bool { return a.gwInfo["rs485"] == "0" }
+
 var errBusy = errors.New("es läuft bereits ein Vorgang")
 
 // exclusive haelt die regelmaessige BMS-Abfrage an, solange work laeuft.
@@ -596,6 +605,9 @@ func (a *App) exclusive(what string, work func(cfg Config, bus *gateway.RS485) e
 	case a.cfg.Gateway == "":
 		a.mu.Unlock()
 		return errors.New("bitte zuerst die Adresse des Gateways speichern")
+	case a.noPins():
+		a.mu.Unlock()
+		return errNoPins
 	}
 	a.busy = what
 	a.mu.Unlock()
