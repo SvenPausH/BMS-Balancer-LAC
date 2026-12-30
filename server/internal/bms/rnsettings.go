@@ -1,7 +1,9 @@
 package bms
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"strings"
 )
 
@@ -46,10 +48,31 @@ var (
 	rnPercent = rnNumber(1, false, "%.0f %%", 1)
 	rnCount   = rnNumber(1, false, "%.0f", 1)
 	rnCount16 = rnNumber(2, false, "%.0f", 1)
+	rnKelvin  = rnNumber(2, false, "%.0f K", 1)
 	rnBaud    = rnNumber(4, false, "%.0f Baud", 1)
 )
 
 func rnUnknown(size int) rnField { return rnField{"", size, nil} }
+
+// rnGuess kennzeichnet ein Feld, dessen Bedeutung nur aus Lage und Wert
+// geschlossen ist. Die Gobel-Software zeigt es nicht an, die
+// Protokollbeschreibung nennt es nicht. Es darf nie beschreibbar werden.
+func rnGuess(f rnField) rnField {
+	f.name += rnGuessed
+	return f
+}
+
+const rnGuessed = " (vermutet)"
+
+// rnCellMask zaehlt die gesetzten Bits, vermutlich eines je Zelle.
+func rnCellMask(name string) rnField {
+	return rnField{name, 8, func(raw []byte) string {
+		if n := bits.OnesCount64(binary.BigEndian.Uint64(raw)); n > 0 {
+			return fmt.Sprintf("%d Zellen (%X)", n, raw)
+		}
+		return "keine"
+	}}
+}
 
 // rnTemp: Die Gobel-Software zieht bei Einstellungen glatt 273,0 K ab.
 func rnTemp(name string) rnField {
@@ -71,31 +94,32 @@ func rnCellType(name string) rnField {
 func rnTemps(high, low string) []rnField {
 	var out []rnField
 	for _, what := range []string{high, low} {
-		out = append(out, rnTemp(what+" Alarm"), rnTemp(what+" Schutz"), rnUnknown(2), rnTemp(what+" Rückkehr"), rnUnknown(2))
+		out = append(out, rnTemp(what+" Alarm"), rnTemp(what+" Schutz"), rnGuess(rnMS(what+" Schutz Verzögerung")),
+			rnTemp(what+" Rückkehr"), rnGuess(rnMS(what+" Rückkehr Verzögerung")))
 	}
 	return out
 }
 
 func rnCell(end ...rnField) []rnField {
 	return append([]rnField{rnMV("Alarm"),
-		rnMV("Schutz 1"), rnMS("Schutz 1 Verzögerung"), rnMV("Schutz 1 Rückkehr"), rnUnknown(2),
-		rnMV("Schutz 2"), rnMS("Schutz 2 Verzögerung"), rnMV("Schutz 2 Rückkehr"), rnUnknown(2),
+		rnMV("Schutz 1"), rnMS("Schutz 1 Verzögerung"), rnMV("Schutz 1 Rückkehr"), rnGuess(rnMS("Schutz 1 Rückkehr Verzögerung")),
+		rnMV("Schutz 2"), rnMS("Schutz 2 Verzögerung"), rnMV("Schutz 2 Rückkehr"), rnGuess(rnMS("Schutz 2 Rückkehr Verzögerung")),
 		rnA("Freigabestrom")}, end...)
 }
 
 func rnPack(end ...rnField) []rnField {
 	return append([]rnField{rnMV32("Alarm"), rnMV32("Schutz"), rnMS("Verzögerung"), rnMV32("Rückkehr"),
-		rnUnknown(2), rnA("Freigabestrom")}, end...)
+		rnGuess(rnMS("Rückkehr Verzögerung")), rnA("Freigabestrom")}, end...)
 }
 
 // rnLayouts ist der Aufbau der Bloecke hinter Anzahl und Adresse. Quellen: die
 // Beispiele der Protokollbeschreibung (C0/01, C2/40) und der Vergleich der
 // Rohdaten eines RN150 mit der Anzeige der Gobel-Software fuer denselben Akku.
 var rnLayouts = map[[2]byte][]rnField{
-	{0xC0, 0x01}: rnCell(rnUnknown(1)),
+	{0xC0, 0x01}: rnCell(rnGuess(rnPercent("Freigabe unter Ladestand"))),
 	{0xC0, 0x02}: rnCell(),
 	{0xC0, 0x03}: {rnMV("Obere Spannung"), rnMV("Untere Spannung")},
-	{0xC0, 0x04}: rnPack(rnUnknown(1)),
+	{0xC0, 0x04}: rnPack(rnGuess(rnPercent("Freigabe unter Ladestand"))),
 	{0xC0, 0x05}: rnPack(),
 	{0xC0, 0x06}: {rnA("Alarm"), rnA("Schutz"), rnMS("Verzögerung"), rnMS("Automatische Freigabe nach"),
 		rnCount("Sperre nach Versuchen"), rnA("Freigabestrom")},
@@ -110,17 +134,25 @@ var rnLayouts = map[[2]byte][]rnField{
 	// Die Gobel-Software zeigt nur eine Gruppe, gesendet werden zwei gleiche.
 	{0xC0, 0x0D}: rnTemps("Heizfolie", "Heizfolie (2)"),
 	{0xC0, 0x0E}: {rnPercent("Alarm"), rnPercent("Abschaltung"), rnPercent("Freigabe")},
-	{0xC2, 0x01}: {rnCount("Zellenzahl"), rnUnknown(8), rnCellType("Zelltyp"), rnAh("Nennkapazität"),
+	{0xC2, 0x01}: {rnCount("Zellenzahl"), rnGuess(rnCellMask("Belegte Zellen")), rnCellType("Zelltyp"), rnAh("Nennkapazität"),
 		rnAh("Volle Kapazität"), rnAh("Restkapazität"), rnCount16("Zyklen"), rnUnknown(5)},
 	{0xC2, 0x02}: {rnUOhm("Stromsensor"), rnMV("Spannungsgrenze Hardware"), rnNumber(2, false, "%.2f A", 0.01)("Stromgrenze Hardware"),
 		rnPercent("SOC-Schwelle"), rnA("Ladeschlussstrom")},
 	{0xC2, 0x03}: {rnMW("Eigenverbrauch"), rnMV("Schlafspannung Zelle"), rnMin("Ruhezeit"), rnMin("Prüfzeit"), rnMV("SHIP-Spannung Zelle")},
-	{0xC2, 0x04}: {rnMV("Startspannung"), rnDiff("Startdifferenz"), rnUnknown(2)},
+	{0xC2, 0x04}: {rnMV("Startspannung"), rnDiff("Startdifferenz"), rnGuess(rnDiff("Enddifferenz"))},
 	{0xC2, 0x05}: {rnCount("Adresse"), rnBaud("RS232"), rnBaud("RS485"), rnBaud("CAN")},
+	// Die letzten Felder stehen in Response-Inverter-Info der Beschreibung. Das
+	// aeltere Beispiel nennt "Voll ab Ladestand" noch "SOC endoff".
 	{0xC2, 0x40}: {{"Status", 2, rnInverterState}, rnCount("Akkus parallel"), rnCount("CAN-Anschluss"),
 		rnCount16("CAN-Protokoll Nr."), rnCount("RS485-Anschluss"), rnCount16("RS485-Protokoll Nr."),
-		rnDV("Ladeschlussspannung"), rnDV("Entladeschlussspannung"), rnUnknown(2),
-		rnDA("Max. Ladestrom"), rnDA("Max. Entladestrom"), rnUnknown(12)},
+		rnDV("Ladeschlussspannung"), rnDV("Entladeschlussspannung"), rnPercent("Ladestand Erhaltungsladung"), rnPercent("Voll ab Ladestand"),
+		rnDA("Max. Ladestrom"), rnDA("Max. Entladestrom"),
+		rnPercent("Zwangsladung Beginn Ladestand"), rnPercent("Zwangsladung Ende Ladestand"),
+		rnMV("Zwangsladung Beginn Zellspannung"), rnMV("Zwangsladung Ende Zellspannung"),
+		rnKelvin("Strombegrenzung bei Kälte Beginn"), rnKelvin("Strombegrenzung bei Kälte Ende"),
+		rnDA("Ladestrom bei Kälte")},
+	// Acht Bytes wie der Balancing-Zustand in B1.
+	{0xD0, 0x01}: {rnGuess(rnCellMask("Ausgleich aktiv"))},
 }
 
 func rnInverterState(raw []byte) string {

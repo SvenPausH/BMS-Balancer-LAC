@@ -210,7 +210,8 @@ func TestRNSettings(t *testing.T) {
 	check(get(0xC0, 2, unhex("01020A2809C403E80A8C03E8092E03E80A8C00320064")), "Alarm", "2,600 V", "Schutz 1", "2,500 V",
 		"Schutz 2", "2,350 V", "Schutz 2 Rückkehr", "2,700 V", "Freigabestrom", "1,00 A")
 	check(get(0xC0, 4, unhex("01010000DDE00000E4200BB80000D48003E8FF3860")), "Alarm", "56,80 V", "Schutz", "58,40 V",
-		"Verzögerung", "3000 ms", "Rückkehr", "54,40 V", "Freigabestrom", "-2,00 A", "Bedeutung unbekannt", "03E8 60")
+		"Verzögerung", "3000 ms", "Rückkehr", "54,40 V", "Freigabestrom", "-2,00 A", "Rückkehr Verzögerung (vermutet)", "1000 ms",
+		"Freigabe unter Ladestand (vermutet)", "96 %", "Bedeutung unbekannt", "")
 	check(get(0xC0, 6, unhex("010138A43A9803E8753003FF38")), "Alarm", "145,00 A", "Schutz", "150,00 A", "Sperre nach Versuchen", "3")
 	check(get(0xC0, 7, unhex("0101C568C3740BB8B1E000327530030064")), "Alarm", "-150,00 A", "Schutz 1.1", "-155,00 A",
 		"Schutz 1.2", "-200,00 A", "Schutz 1.2 Verzögerung", "50 ms", "Automatische Freigabe nach", "30000 ms")
@@ -219,7 +220,9 @@ func TestRNSettings(t *testing.T) {
 		"Untertemperatur Alarm", "-10,0 °C", "Untertemperatur Schutz", "-20,0 °C")
 	check(get(0xC0, 0x0C, unhex("01010E2E0F2800640DFC07D00E2E0F2800640DFC03E8")), "Laden Schutz", "115,0 °C", "Entladen Rückkehr", "85,0 °C")
 	check(get(0xC2, 1, unhex("010210FFFF000000000000016D606D1A271D01D90000000000")), "Zellenzahl", "16", "Zelltyp", "LiFePO4",
-		"Nennkapazität", "280,00 Ah", "Volle Kapazität", "279,30 Ah", "Zyklen", "473")
+		"Nennkapazität", "280,00 Ah", "Volle Kapazität", "279,30 Ah", "Zyklen", "473", "Belegte Zellen (vermutet)", "16 Zellen (FFFF000000000000)")
+	check(get(0xC2, 4, unhex("01010E42001E0014")), "Startdifferenz", "30 mV", "Enddifferenz (vermutet)", "20 mV")
+	check(get(0xD0, 1, unhex("01010000000000000000")), "Ausgleich aktiv (vermutet)", "keine")
 	check(get(0xC2, 2, unhex("010100810E423E806000C8")), "Stromsensor", "129 µΩ", "Stromgrenze Hardware", "160,00 A",
 		"SOC-Schwelle", "96 %", "Ladeschlussstrom", "2,00 A")
 	check(get(0xC2, 3, unhex("010102200BB805A005A00A5A")), "Eigenverbrauch", "544 mW", "SHIP-Spannung Zelle", "2,650 V")
@@ -227,7 +230,8 @@ func TestRNSettings(t *testing.T) {
 	check(get(0xC2, 9, unhex("010120200F1D0C1A")), "Uhr im BMS", "29.12.2026 15:32:32")
 	check(get(0xC2, 0x40, unhex("010107000201000A010005022801C000000578FA24000000000000000000000000")),
 		"Status", "Wechselrichter verbunden, Parallelbetrieb, Hauptakku", "Akkus parallel", "2",
-		"Ladeschlussspannung", "55,2 V", "Max. Entladestrom", "-150,0 A")
+		"Ladeschlussspannung", "55,2 V", "Max. Entladestrom", "-150,0 A",
+		"Zwangsladung Beginn Ladestand", "0 %", "Ladestrom bei Kälte", "0,0 A", "Bedeutung unbekannt", "")
 	check(get(0xA1, 0, []byte("\x05A1234\x00")), "Text", "A1234")
 	check(get(0xC2, 7, []byte("\x01\x01PJLD-BMS V0\x00\x00")), "Text", "JLD-BMS V0")
 	if v := rnDecodeSetting(0xA3, 0, []byte("AKKU-1\x006246\x00")); len(v) != 2 || v[1].Value != "6246" {
@@ -238,6 +242,14 @@ func TestRNSettings(t *testing.T) {
 	warnings := unhex("0102100000000000000000000000000000000004000000000100010000000000000000D6FBFF0555000000")
 	check(get(0xB1, 0, warnings), "Signalton", "aus", "Alarm-LED", "ein", "Strombegrenzung 10 A", "aus", "Ausgleich in Ruhe", "aus",
 		"Ausgleich (BMS)", "ein", "Abgeschaltete Schutzfunktionen", "keine")
+
+	for code, limits := range rnLimits {
+		for _, l := range limits {
+			if strings.HasSuffix(l.name, rnGuessed) {
+				t.Errorf("%s: vermutetes Feld %q darf nicht beschreibbar sein", code, l.name)
+			}
+		}
+	}
 
 	// Bei unerwarteter Laenge lieber nichts anzeigen als etwas Falsches.
 	for key := range rnLayouts {
