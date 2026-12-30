@@ -445,6 +445,17 @@ und liegt nur im Arbeitsspeicher. Nach einem Neustart des Programms ist sie weg.
 - Das Gateway verbindet immer nur einen Neey, liest ihn und trennt wieder.
 - Nach 15 Minuten ohne WLAN startet es neu.
 
+Firmware ab 0.1.5:
+
+- Im Betrieb schreibt das Gateway nichts in den Flash, nur beim Speichern der Einstellungen
+  und beim Update. Gespeicherte Einstellungen liest es zur Kontrolle zurück.
+- Eine über die Webseite eingespielte Firmware läuft zuerst auf Probe. Stürzt sie ab oder
+  findet sie das WLAN nicht, kommt beim nächsten Start die vorige zurück. Nach dem Update den
+  Strom deshalb etwa zwei Minuten lang nicht abschalten.
+- Die Statusseite zeigt den größten freien Speicherblock. Liegt er eine Minute lang unter
+  10 kB, startet das Gateway geordnet neu.
+- Meldet sich 15 Minuten lang weder Go-Programm noch Browser, baut es das WLAN neu auf.
+
 ## Entwickeln
 
 ```
