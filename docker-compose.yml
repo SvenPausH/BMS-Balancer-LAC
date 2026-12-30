@@ -1,0 +1,15 @@
+# Läuft mit "docker compose" und mit dem älteren "docker-compose" (Debian 12).
+# Vor dem ersten Start in diesem Ordner: mkdir data
+services:
+  bms-balancer:
+    container_name: bms-balancer
+    image: ghcr.io/svenpaush/bms-balancer-lac:latest
+    restart: unless-stopped
+    # Besitzer der Dateien in ./data. Die eigenen Nummern zeigt der Befehl: id
+    user: "1000:1000"
+    environment:
+      TZ: Europe/Berlin
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data

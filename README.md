@@ -148,12 +148,19 @@ WLAN. Taster IO0 sechs Sekunden halten löscht alle Einstellungen.
 
 ### Mit Docker
 
-Der fertige Container liegt bei GitHub, für PC und Raspberry Pi (64 und 32 Bit). Die Datei
-[compose.yaml](compose.yaml) in einen eigenen Ordner legen und dort starten:
+Der fertige Container liegt bei GitHub, für PC und Raspberry Pi (64 und 32 Bit). Einen
+Ordner anlegen, die [docker-compose.yml](docker-compose.yml) hineinladen und starten:
 
 ```
+mkdir -p ~/docker/bms-balancer/data
+cd ~/docker/bms-balancer
+wget https://raw.githubusercontent.com/SvenPausH/BMS-Balancer-LAC/main/docker-compose.yml
 docker compose up -d
 ```
+
+Meldet Docker, dass es `docker compose` nicht kennt, ist noch das ältere Compose
+installiert, zum Beispiel bei Debian 12. Dann heißen alle Befehle hier `docker-compose`, mit
+Bindestrich. Die Datei ist dieselbe.
 
 Nach einem Neustart des Rechners läuft er von selbst wieder. **Aktualisieren**, im selben
 Ordner:
@@ -163,18 +170,43 @@ docker compose pull
 docker compose up -d
 ```
 
-Einstellungen, Protokoll und Sicherungen liegen im Volume `bms-balancer-lac_bms-data` und
-bleiben dabei erhalten. Nur `docker compose down -v` löscht sie. Wer bei einer bestimmten
-Version bleiben will, ersetzt in `compose.yaml` das `latest` durch deren Nummer.
+Fragt das ältere `docker-compose` dabei „Continue with the new image?“ oder bricht es mit
+einem Fehler ab, vorher `docker-compose down` aufrufen. Die Daten bleiben dabei erhalten.
 
-**Vom einzelnen Programm zu Docker wechseln:** das Programm beenden und aus dem Ordner, in
-dem `data` und `compose.yaml` liegen, die Einstellungen übernehmen:
+**Daten:** Einstellungen, Protokoll und Sicherungen liegen im Ordner `data` neben der
+`docker-compose.yml`. Wer den ganzen Ordner sichert, hat alles. Darin stehen auch die
+Passwörter für InfluxDB und MQTT im Klartext.
+
+**Rechte:** `data` muss vor dem ersten Start da sein und dem Benutzer gehören, der in der
+`docker-compose.yml` unter `user` steht. `1000:1000` ist meist der erste Benutzer des
+Rechners, die eigenen Nummern zeigt `id`. Steht im Protokoll (`docker logs bms-balancer`)
+„permission denied“, hat Docker den Ordner selbst angelegt. Das behebt:
 
 ```
-docker compose create
-docker compose cp data/. bms-balancer:/data
+sudo chown -R 1000:1000 data
+docker compose restart
+```
+
+Wer bei einer bestimmten Version bleiben will, ersetzt in der `docker-compose.yml` das
+`latest` durch deren Nummer.
+
+**Vom einzelnen Programm zu Docker wechseln:** das Programm beenden, seinen Ordner `data`
+neben die `docker-compose.yml` legen und den Container starten.
+
+**Von der früheren `compose.yaml` umsteigen:** Sie hat die Daten in einem Docker-Volume
+abgelegt. So kommen sie in den Ordner `data`, ohne `sudo` im Ordner mit der neuen
+`docker-compose.yml` ausgeführt:
+
+```
+docker stop bms-balancer-lac-bms-balancer-1
+docker cp bms-balancer-lac-bms-balancer-1:/data/. data/
+docker rm bms-balancer-lac-bms-balancer-1
 docker compose up -d
 ```
+
+Liegt die alte `compose.yaml` im selben Ordner, muss sie vorher weg, sonst nimmt Docker
+weiter diese. Das alte Volume bleibt als Reserve liegen. Läuft alles, löscht es
+`docker volume rm bms-balancer-lac_bms-data`.
 
 ### Als einzelnes Programm
 
@@ -327,7 +359,7 @@ mit einem Passwort schützen, auch mit verschiedenen. Das Passwort zum Konfiguri
 erlaubt auch das Ansehen. Ist nur das Ansehen geschützt, darf jeder Angemeldete auch
 konfigurieren. Gespeichert werden nur Prüfwerte (PBKDF2). Passwort vergessen: das
 Programm beenden, einmal mit `-reset-password` starten (und demselben `-data`, falls
-verwendet), danach normal starten. Mit Docker im Ordner mit der `compose.yaml`:
+verwendet), danach normal starten. Mit Docker im Ordner mit der `docker-compose.yml`:
 
 ```
 docker compose run --rm bms-balancer -reset-password
