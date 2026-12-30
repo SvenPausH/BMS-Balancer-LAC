@@ -258,7 +258,7 @@ function viewSettings() {
     el('option', {value: a, selected: settings && settings.address === a}, packName(a))));
   if (settings && settings.edit) return [el('div', {className: 'setup'}, bmsEditor(settings.edit))];
   const card = el('div', {className: 'card'}, el('h2', {}, 'Einstellungen im BMS'),
-    el('p', {}, 'Liest alle beschriebenen Einstellungen. Das Lesen verändert nichts. Wo der Aufbau noch nicht bekannt ist, stehen die Rohdaten.'),
+    el('p', {}, 'Liest alle beschriebenen Einstellungen. Das Lesen verändert nichts. Gruppen, Reihenfolge und Einheiten sind wie in der Gobel-Software.'),
     el('div', {className: 'row'}, el('label', {}, 'Akku', select),
       el('button', {className: 'main', disabled: !addresses.length, onclick: (e) => action(e.target, 'Einstellungen werden gelesen, das dauert bis zu einer halben Minute.', async () => {
         const address = Number(select.value);
@@ -266,17 +266,64 @@ function viewSettings() {
         render(true);
       })}, settings ? 'Neu lesen' : 'Einstellungen lesen'),
       settings && el('button', {onclick: saveSettings}, 'Als Datei speichern')));
-  if (settings) {
-    card.append(el('div', {className: 'wide'}, el('table', {},
+  const result = settings && settings.result ? el('div', {className: 'setup'}, bmsResult(settings.result)) : null;
+  if (!settings) return [card];
+  // Einen Grund, der für alle Blöcke gilt, nur einmal nennen.
+  const locks = new Set(settings.list.filter((s) => s.edits || s.clock || s.locked).map((s) => s.locked || ''));
+  const locked = locks.size === 1 ? [...locks][0] : '';
+  card.append(el('p', {className: 'muted'}, (locked ? locked + '. ' : '') +
+    'Kurzschlussschutz, Akku-Aufbau, Kommunikation, Wechselrichter und Kalibrierung lassen sich hier absichtlich nicht ändern.'));
+  return [result, card, state.config.driver === 'rn' && gobelView(settings.list, locked), rawTable(settings.list)].flat(Infinity).filter(Boolean);
+}
+
+const shown = (text) => el('dd', {}, text);
+
+// gobelView zeigt die Einstellungen in den Gruppen der Gobel-Software und
+// darunter, was es nur hier gibt.
+function gobelView(list, locked) {
+  const blocks = new Map(list.map((s) => [s.code, s]));
+  const used = new Map(); // Code -> gezeigte Felder
+  const pages = GOBEL.map((p) => el('section', {className: 'gobel'},
+    el('h2', {}, p.page, el('span', {className: 'muted'}, p.name)),
+    p.rows.map((groups) => el('div', {className: 'groups' + (groups.length < 4 ? ' few' : '')}, groups.map((g) => {
+      const s = blocks.get(g.code);
+      if (!s) return null;
+      const values = new Map((s.values || []).map((v) => [v.name, v.value]));
+      used.set(g.code, new Set(s.error ? [] : g.rows.map((r) => r[1])));
+      return el('div', {className: 'card group'}, el('h3', {}, g.title, el('span', {className: 'muted'}, s.name)),
+        s.error ? el('p', {className: 'muted'}, s.error)
+          : !s.values ? el('p', {className: 'muted'}, 'Unerwarteter Aufbau, siehe Rohdaten unten.')
+          : el('dl', {}, g.rows.map(([label, name, text]) => {
+            const value = values.get(name);
+            if (value === undefined) return [el('dt', {}, label), shown('fehlt')];
+            const same = gobelValue(value, label);
+            const explain = (text || name) + (same === value ? '' : ', ' + value);
+            return [el('dt', {}, label, el('small', {}, explain)), shown(same)];
+          })),
+        g.note ? el('p', {className: 'muted'}, g.note) : null,
+        s.locked && s.locked === locked ? null : bmsChange(s));
+    })))));
+  // A0, A1 und A3 wiederholen nur Version und Seriennummern von oben.
+  const extra = list.filter((s) => !s.code.startsWith('A')).map((s) => {
+    const known = used.get(s.code);
+    const values = (s.values || []).filter((v) => !known || !known.has(v.name));
+    return values.length ? el('div', {className: 'card group'}, el('h3', {}, s.name, el('span', {className: 'muted'}, s.code)),
+      el('dl', {}, values.map((v) => [el('dt', {}, v.name), shown(v.value)]))) : null;
+  });
+  return [pages, el('section', {className: 'gobel'}, el('h2', {}, 'Nur hier', el('span', {className: 'muted'}, 'zeigt die Gobel-Software nicht')),
+    el('p', {className: 'muted'}, '„(vermutet)“ heißt: aus Lage und Wert geschlossen, nicht belegt.'),
+    el('div', {className: 'groups flow'}, extra))];
+}
+
+function rawTable(list) {
+  return el('details', {className: 'card'}, el('summary', {}, 'Alle Blöcke mit Rohdaten'),
+    el('div', {className: 'wide'}, el('table', {},
       el('thead', {}, el('tr', {}, ['Code', 'Name', 'Werte', 'Rohdaten'].map((h) => el('th', {}, h)))),
-      el('tbody', {}, settings.list.map((s) => el('tr', {},
+      el('tbody', {}, list.map((s) => el('tr', {},
         el('td', {}, s.code), el('td', {}, s.name),
         el('td', {className: s.error ? 'muted' : ''}, s.error || [(s.values || []).map((v) => el('div', {}, `${v.name}: ${v.value}`)),
-            s.note && el('div', {className: 'muted'}, s.note), bmsChange(s)]),
+          s.note && el('div', {className: 'muted'}, s.note)]),
         el('td', {className: 'raw'}, s.raw)))))));
-  }
-  if (settings) card.append(el('p', {className: 'muted'}, 'Kurzschlussschutz, Akku-Aufbau, Kommunikation, Wechselrichter und Kalibrierung lassen sich hier absichtlich nicht ändern.'));
-  return settings && settings.result ? [el('div', {className: 'setup'}, bmsResult(settings.result)), card] : [card];
 }
 
 // Knopf zum Ändern eines Blocks oder der Grund, warum es noch nicht geht.
@@ -616,18 +663,19 @@ function outputText(config, s) {
   return s.ok ? [`Läuft, zuletzt ${age(s.ok)}.` + waiting, 'muted'] : ['Wartet auf Messwerte …', 'muted'];
 }
 
-// Hört zu, während die Gobel-Software am selben RS485 arbeitet.
+// Hört zu, während ein anderes Programm am selben RS485 arbeitet.
 function sniffPart() {
   const s = state.sniff;
-  return el('div', {}, el('h3', {}, 'Gobel-Software mithören'),
-    el('p', {className: 'muted'}, 'Hält die eigene Abfrage an und zeichnet nur auf, was am RS485 geredet wird. Das Programm sendet dabei nichts.'),
+  return el('div', {}, el('h3', {}, 'RS485 mithören'),
+    el('p', {className: 'muted'}, 'Zeichnet auf, was andere am RS485 reden, zum Beispiel die Software des BMS-Herstellers. Die eigene Abfrage ist dabei angehalten, das Programm sendet nichts. ' +
+      (state.config.driver === 'rn' ? 'Beim RN150 werden die Nachrichten erklärt.' : 'Bei diesem BMS-Typ werden die Daten roh gespeichert, erklärt werden sie nur beim RN150.')),
     s.started ? el('p', {id: 'sniff-status', role: 'status'}) : null,
     el('div', {className: 'row'},
-      s.active ? null : el('button', {onclick: (e) => action(e.target, '', async () => {
+      s.active ? null : el('button', {disabled: !state.config.gateway, onclick: (e) => action(e.target, '', async () => {
         await api('POST', 'sniff');
         await refresh();
         render(true);
-        return 'Mithören läuft. Jetzt die Gobel-Software benutzen.';
+        return 'Mithören läuft. Jetzt das andere Programm benutzen.';
       })}, s.started ? 'Neu mithören (ersetzt die letzte Aufzeichnung)' : 'Mithören starten'),
       s.started ? el('button', {className: 'main', onclick: (e) => action(e.target, 'Datei wird erstellt …', async () => {
         const {text} = await api('GET', 'sniff');
@@ -640,7 +688,8 @@ function sniffPart() {
 
 function sniffText(s) {
   if (s.error) return [s.error, 'bad'];
-  const counts = `${s.other} Nachrichten der Gobel-Software samt Antworten, davon ${s.writes} Schreibbefehle. Akkus untereinander: ${s.routine}.`;
+  const counts = s.raw ? `${s.other} Nachrichten.`
+    : `${s.other} Nachrichten des anderen Programms samt Antworten, davon ${s.writes} Schreibbefehle. Akkus untereinander: ${s.routine}.`;
   if (!s.active) return ['Beendet. ' + counts, 'muted'];
   return [(s.other ? `Läuft, letzte ${age(s.last)}. ` : 'Läuft. ') + counts + (s.full ? ' Der Speicher ist voll, bitte speichern.' : ''), s.other ? '' : 'muted'];
 }
@@ -668,7 +717,7 @@ function viewSetup() {
       ? `Protokoll ${current.name}${current.tested ? '' : ' (ungetestet)'}, abgefragte Adressen: ${draft.addresses.map((a) => a === 255 ? 'alle gemeinsam' : a).join(', ')}`
       : 'Noch kein BMS eingerichtet.'),
     el('div', {className: 'row'}, el('label', {}, 'BMS-Typ', el('select', {id: 'bms-type', onchange: (e) => { searchFor = e.target.value; render(true); }},
-      el('option', {value: '', selected: !wanted}, 'Automatisch (RN150, PACE PC200)'),
+      el('option', {value: '', selected: !wanted}, 'Automatisch suchen (probiert RN150 und PACE PC200)'),
       state.drivers.map((d) => el('option', {value: d.id, selected: d.id === searchFor}, d.name + (d.tested ? '' : ' (ungetestet)')))))),
     el('p', {className: 'muted'}, `Der ESP32 muss dafür auf ${(wanted || auto[0]).baud} Baud stehen (Webseite des ESP32, „Einstellungen und Update“).`,
       wanted && !wanted.tested ? ' Dieses Protokoll ist nur mit Beispieldaten geprüft, noch nicht an einem echten BMS. Es liest nur und verstellt nichts.' : ''),
@@ -686,7 +735,7 @@ function viewSetup() {
         render(true);
         return state.paused ? 'RS485 ist frei. Jetzt kann ein anderes Programm über das Gateway zugreifen.' : 'Abfrage läuft wieder.';
       })}, state.paused ? 'Abfrage fortsetzen' : 'Abfrage pausieren')),
-    state.config.driver === 'rn' ? sniffPart() : null,
+    sniffPart(),
     draft.pack_names.length ? el('div', {className: 'row'}, draft.pack_names.map((p) =>
       field('Name für Adresse ' + p.address, p, 'name', {placeholder: 'Akku ' + p.address, maxLength: 40}))) : null);
 

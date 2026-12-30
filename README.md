@@ -233,7 +233,10 @@ Unter „Einrichten“:
 4. Alles speichern.
 
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
-speichert sie auf Wunsch als Textdatei. Bytes mit unklarer Bedeutung zeigt es roh an.
+speichert sie auf Wunsch als Textdatei. Die Seite ist aufgeteilt wie die Gobel-Software
+(RfnBMS Tools 1.01.02), mit denselben Bezeichnungen und Einheiten. Was die Gobel-Software
+nicht zeigt, steht getrennt darunter. „(vermutet)“ heißt: aus Lage und Wert geschlossen,
+nicht belegt. Bytes mit unklarer Bedeutung zeigt es roh an.
 
 ### Neustarts und SOC-Sprünge
 
@@ -395,6 +398,9 @@ ESP32, zeichnet „Einrichten“, Punkt 2, „Mithören starten“ ihre Befehle 
 der BMS auf. Das Programm sendet dabei nichts. Zählt die Anzeige keine Nachrichten der
 Gobel-Software, hängt deren Adapter nicht am selben Bus. Der Mitschnitt liegt nur im
 Arbeitsspeicher, also vor dem Beenden speichern.
+
+Das geht mit jedem BMS und der Software seines Herstellers. Erklärt werden die Nachrichten
+nur beim RN150. Bei anderen BMS stehen die Rohdaten in der Datei, getrennt nach Sendepausen.
 
 Eigene Linux-Werkzeuge kommen so an den Bus:
 

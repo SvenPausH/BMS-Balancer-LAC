@@ -209,8 +209,8 @@ func TestRNSettings(t *testing.T) {
 	// Rohdaten eines RN150, verglichen mit der Anzeige der Gobel-Software.
 	check(get(0xC0, 2, unhex("01020A2809C403E80A8C03E8092E03E80A8C00320064")), "Alarm", "2,600 V", "Schutz 1", "2,500 V",
 		"Schutz 2", "2,350 V", "Schutz 2 Rückkehr", "2,700 V", "Freigabestrom", "1,00 A")
-	check(get(0xC0, 4, unhex("01010000DDE00000E4200BB80000D48003E8FF3860")), "Alarm", "56,80 V", "Schutz", "58,40 V",
-		"Verzögerung", "3000 ms", "Rückkehr", "54,40 V", "Freigabestrom", "-2,00 A", "Rückkehr Verzögerung (vermutet)", "1000 ms",
+	check(get(0xC0, 4, unhex("01010000DDE00000E4200BB80000D48003E8FF3860")), "Alarm", "56,800 V", "Schutz", "58,400 V",
+		"Verzögerung", "3000 ms", "Rückkehr", "54,400 V", "Freigabestrom", "-2,00 A", "Rückkehr Verzögerung (vermutet)", "1000 ms",
 		"Freigabe unter Ladestand (vermutet)", "96 %", "Bedeutung unbekannt", "")
 	check(get(0xC0, 6, unhex("010138A43A9803E8753003FF38")), "Alarm", "145,00 A", "Schutz", "150,00 A", "Sperre nach Versuchen", "3")
 	check(get(0xC0, 7, unhex("0101C568C3740BB8B1E000327530030064")), "Alarm", "-150,00 A", "Schutz 1.1", "-155,00 A",
@@ -229,6 +229,7 @@ func TestRNSettings(t *testing.T) {
 	check(get(0xC2, 5, unhex("0101FF00002580000025800007A120")), "Adresse", "255", "RS485", "9600 Baud", "CAN", "500000 Baud")
 	check(get(0xC2, 9, unhex("010120200F1D0C1A")), "Uhr im BMS", "29.12.2026 15:32:32")
 	check(get(0xC2, 0x40, unhex("010107000201000A010005022801C000000578FA24000000000000000000000000")),
+		"CAN-Protokoll Nr.", "10 (Victron)", "RS485-Protokoll Nr.", "5 (PylonV3.5)",
 		"Status", "Wechselrichter verbunden, Parallelbetrieb, Hauptakku", "Akkus parallel", "2",
 		"Ladeschlussspannung", "55,2 V", "Max. Entladestrom", "-150,0 A",
 		"Zwangsladung Beginn Ladestand", "0 %", "Ladestrom bei Kälte", "0,0 A", "Bedeutung unbekannt", "")
