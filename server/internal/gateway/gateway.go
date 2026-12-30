@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -356,12 +357,15 @@ type Device struct {
 	Name string `json:"name"`
 }
 
-// BLE ist die Bluetooth-Seite des Gateways. Es ist immer hoechstens ein
-// Geraet verbunden, deshalb laufen alle Aufrufe nacheinander.
+// BLE ist die Bluetooth-Seite des Gateways. Es redet immer nur mit einem
+// Geraet, deshalb laufen alle Aufrufe nacheinander.
 type BLE struct {
 	Host string
 	Key  string
 	Port int
+	// Hold sind die Geraete, die das Gateway dauerhaft verbinden soll (ab
+	// Firmware 0.3.0). Fuer aeltere Firmware bleibt es beim Wechsel.
+	Hold []Device
 	// Trace erhaelt jeden Datenaustausch, darf nil sein.
 	Trace func(sent, received []byte, took time.Duration, err error)
 
@@ -370,6 +374,78 @@ type BLE struct {
 	lines *bufio.Reader
 	ended bool
 	freed time.Time // letzte Trennung von einem Geraet
+	held  []string  // auf dieser Verbindung bestaetigte Dauerverbindungen, nil = noch nicht gemeldet
+	holds bool      // die Firmware kann Dauerverbindungen
+}
+
+// holdFor waehlt aus, was bei max Verbindungen dauerhaft gehalten wird. Reichen
+// sie nicht fuer alle, bleibt eine frei, um die uebrigen abwechselnd zu lesen.
+func holdFor(all []Device, max int) []Device {
+	if len(all) > max {
+		return all[:max-1]
+	}
+	return all
+}
+
+// command sendet eine Zeile und wartet auf die Antwort want.
+func (b *BLE) command(ctx context.Context, line, want string) error {
+	if err := b.send(ctx, line); err != nil {
+		return err
+	}
+	return b.receive(10*time.Second, func(word, rest string) (bool, error) {
+		if word == "ERR" {
+			return true, errors.New(rest)
+		}
+		return word == want, nil
+	})
+}
+
+// announce meldet dem Gateway die Dauerverbindungen, einmal je Verbindung.
+func (b *BLE) announce(ctx context.Context, maxLinks string) error {
+	max, err := strconv.Atoi(maxLinks)
+	if b.holds = err == nil && max > 1; !b.holds || b.held != nil {
+		return nil
+	}
+	line, held := "HOLD", []string{}
+	for _, d := range holdFor(b.Hold, max) {
+		line += fmt.Sprintf(" %s/%d", d.MAC, d.Type)
+		held = append(held, d.MAC)
+	}
+	if err := b.command(ctx, line, "HOLDING"); err != nil {
+		return fmt.Errorf("Dauerverbindungen: %w", err)
+	}
+	b.held = held
+	return nil
+}
+
+// Held liefert die Geraete der Dauerverbindungen in der Reihenfolge von
+// "links" aus Info.
+func (b *BLE) Held() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.held...)
+}
+
+// Free laesst alle Geraete fuer d los, damit die Handy-App herankommt. Danach
+// oder mit d = 0 verbindet das Gateway sie wieder.
+func (b *BLE) Free(ctx context.Context, d time.Duration) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.command(ctx, "FREE "+strconv.Itoa(int(d.Seconds())), "OK")
+}
+
+// Retire laesst die Balancer dieses Gateways dauerhaft los und beendet die
+// Verbindung. Sonst hielte ein ausgemusterter ESP32 sie vor dem neuen fest.
+func (b *BLE) Retire(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var err error
+	if b.holds && !b.ended {
+		err = b.command(ctx, "HOLD", "HOLDING")
+	}
+	b.ended = true
+	b.drop()
+	return err
 }
 
 // Shutdown beendet die Verbindung endgueltig, spaetere Aufrufe schlagen fehl.
@@ -385,6 +461,7 @@ func (b *BLE) drop() {
 		b.conn.Close()
 		b.conn = nil
 	}
+	b.held = nil
 }
 
 func (b *BLE) send(ctx context.Context, line string) error {
@@ -437,6 +514,17 @@ func (b *BLE) receive(timeout time.Duration, handle func(word, rest string) (boo
 func (b *BLE) Info(ctx context.Context) (map[string]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	out, err := b.info(ctx)
+	if err != nil || out["maxlinks"] == "" || b.held != nil {
+		return out, err
+	}
+	if err := b.announce(ctx, out["maxlinks"]); err != nil {
+		return nil, err
+	}
+	return b.info(ctx) // jetzt passt "links" zur neuen Liste
+}
+
+func (b *BLE) info(ctx context.Context) (map[string]string, error) {
 	if err := b.send(ctx, "INFO"); err != nil {
 		return nil, err
 	}
@@ -494,12 +582,17 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Session verbindet ein Geraet, fuehrt use aus und trennt danach wieder,
-// damit auch die Handy-App noch an den Balancer kommt.
+// Session verbindet ein Geraet, fuehrt use aus und trennt danach wieder. Haelt
+// das Gateway das Geraet dauerhaft, waehlt es die Verbindung nur aus.
 func (b *BLE) Session(ctx context.Context, mac string, addrType int, use func(*Session) error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var err error
+	pause := func() {
+		if !slices.Contains(b.held, mac) {
+			b.freed = time.Now()
+		}
+	}
 	for try := 1; ; try++ {
 		if err = sleep(ctx, time.Until(b.freed.Add(blePause))); err != nil {
 			return err
@@ -528,12 +621,13 @@ func (b *BLE) Session(ctx context.Context, mac string, addrType int, use func(*S
 		b.freed = time.Now()
 	}
 	useErr := use(&Session{b, ctx})
-	b.freed = time.Now()
-	if b.conn != nil {
+	if b.conn == nil {
+		b.freed = time.Now()
+	} else {
 		if err := b.send(ctx, "DISC"); err == nil {
 			b.receive(5*time.Second, func(word, _ string) (bool, error) { return word == "DISCONNECTED", nil })
 		}
-		b.freed = time.Now()
+		pause()
 	}
 	return useErr
 }

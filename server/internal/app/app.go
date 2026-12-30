@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -35,6 +36,7 @@ type BalancerState struct {
 	Cells    *neey.Cells    `json:"cells"`
 	Updated  *time.Time     `json:"updated"`
 	Error    string         `json:"error"`
+	Link     string         `json:"link"` // Dauerverbindung: "on", "off", leer = wird abwechselnd verbunden
 
 	newLayout  bool
 	settingsAt time.Time
@@ -61,6 +63,7 @@ type State struct {
 	MQTT        OutputState       `json:"mqtt"`
 	GatewayJob  GatewayJob        `json:"gateway_job"`
 	Firmware    FirmwareState     `json:"firmware"`
+	NeeyFree    int               `json:"neey_free"` // so viele Sekunden ist Bluetooth noch freigegeben
 }
 
 // DriverInfo beschreibt ein BMS-Protokoll fuer die Auswahl.
@@ -112,6 +115,7 @@ type App struct {
 	firmware    FirmwareState
 	browserPort int       // unter diesem Port hat ein Browser die Oberflaeche geoeffnet
 	helloTested time.Time // letzter Auftrag, die Selbstmeldung zu pruefen
+	neeyFree    time.Time // bis dahin gehoert Bluetooth der Handy-App
 
 	influxState OutputState
 	mqttState   OutputState
@@ -162,7 +166,21 @@ func (a *App) apply(cfg Config) {
 	}
 	if a.rs485 != nil {
 		go a.rs485.Shutdown()
-		go a.ble.Shutdown()
+		// Der ausgehandelte Schluessel gehoert zu genau einem ESP32: Bleibt er,
+		// hat nur die Adresse gewechselt.
+		sameChip := cfg.Gateway == a.cfg.Gateway || cfg.GatewayPaired && a.cfg.GatewayPaired && cfg.GatewayKey == a.cfg.GatewayKey
+		if !sameChip {
+			go func(ble *gateway.BLE) {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				if err := ble.Retire(ctx); err != nil {
+					a.log.note(true, "Der bisherige ESP32 ließ sich nicht mehr erreichen. Läuft er weiter, hält er die Balancer fest: %v", err)
+				}
+			}(a.ble)
+			a.neeyFree = time.Time{}
+		} else {
+			go a.ble.Shutdown()
+		}
 	}
 	if cfg.Gateway != a.cfg.Gateway {
 		a.gwInfo, a.gwErr = nil, ""
@@ -172,6 +190,9 @@ func (a *App) apply(cfg Config) {
 		a.rs485.Gap = bms.RNGap(cfg.Addresses)
 	}
 	a.ble = &gateway.BLE{Host: cfg.Gateway, Key: cfg.GatewayKey, Port: a.blePort, Trace: a.traceBLE}
+	for _, b := range cfg.Balancers {
+		a.ble.Hold = append(a.ble.Hold, gateway.Device{MAC: b.MAC, Type: b.Type})
+	}
 	a.cfg = cfg
 	a.packs = map[int]PackState{}
 	a.bmsErrors = map[string]string{}
@@ -290,7 +311,7 @@ func (a *App) snapshot() State {
 		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Sniff: a.sniff.snapshot(), Busy: a.busy,
 		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
 		Packs: []PackState{}, Events: append([]BMSEvent{}, a.events...), BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
-		GatewayJob: a.gwJob, Firmware: a.firmware,
+		GatewayJob: a.gwJob, Firmware: a.firmware, NeeyFree: int(math.Ceil(a.freeLeft().Seconds())),
 	}
 	s.Firmware.Newer = newerVersion(s.Firmware.Latest, a.gwInfo["fw"])
 	for k, v := range a.bmsErrors {
@@ -414,7 +435,7 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 			a.mu.Unlock()
 			return 0
 		}
-		if a.busy == "Firmware-Update" {
+		if a.busy == "Firmware-Update" || a.freeLeft() > 0 {
 			a.mu.Unlock()
 			return time.Second
 		}
@@ -423,6 +444,9 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		err := readNeey(ctx, ble, ref, &state)
 		a.debug.result("Ergebnis Neey "+ref.MAC, map[string]any{"info": state.Info, "settings": state.Settings, "cells": state.Cells}, err)
 		state.Error = ""
+		if err != nil && a.NeeyFree() {
+			return time.Second // inzwischen freigegeben, kein Fehler
+		}
 		if err != nil {
 			state.Error = err.Error()
 			a.log.note(true, "Neey %s: %v", ref.MAC, err)
@@ -430,7 +454,9 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 		a.mu.Lock()
 		if a.generation == gen {
 			// Wurde waehrenddessen geschrieben, gelten dessen Einstellungen.
-			if latest := a.balancers[ref.MAC]; latest.settingsAt.After(state.settingsAt) {
+			latest := a.balancers[ref.MAC]
+			state.Link = latest.Link
+			if latest.settingsAt.After(state.settingsAt) {
 				state.Info, state.Settings, state.settingsAt = latest.Info, latest.Settings, latest.settingsAt
 				state.newLayout, state.raw = latest.newLayout, latest.raw
 			}
@@ -463,6 +489,7 @@ func (a *App) pollNeey(ctx context.Context) time.Duration {
 // und die Konfiguration noch gilt.
 func (a *App) checkGateway(ctx context.Context, ble *gateway.BLE, gen int) bool {
 	info, err := ble.Info(ctx)
+	held := ble.Held()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.generation != gen {
@@ -480,6 +507,7 @@ func (a *App) checkGateway(ctx context.Context, ble *gateway.BLE, gen int) bool 
 	} else if a.gwErr != "" || a.gwInfo == nil {
 		a.log.note(true, "ESP32 verbunden: %s", describeGateway(info))
 	}
+	a.noteLinks(info, held)
 	a.gwInfo, a.gwErr = info, ""
 	if a.cfg.GatewayPaired && info["hello"] == "-" && time.Since(a.helloTested) > time.Minute {
 		a.helloTested = time.Now()

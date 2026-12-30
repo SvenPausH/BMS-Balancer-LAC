@@ -145,6 +145,7 @@ function balancerPart(b) {
       c.uptime_s !== null && row('Läuft seit (RunTime)', duration(c.uptime_s)),
       b.info && row('Betriebszeit gesamt', `${duration(b.info.runtime_s)}, ${b.info.power_ons} Mal eingeschaltet`),
       b.info && b.info.date && row('Hergestellt', b.info.date.replace(/^(\d{4})(\d\d)(\d\d)$/, '$3.$2.$1')),
+      b.link && row('Bluetooth', b.link === 'on' ? 'dauerhaft verbunden' : state.neey_free ? 'freigegeben' : 'wird neu verbunden'),
       row('Gelesen', age(b.updated))));
   } else if (!b.error) {
     parts.push(el('p', {className: 'muted'}, 'Wird gelesen …'));
@@ -228,7 +229,8 @@ function viewPacks() {
   if (!packs.length && !errors.length) {
     errors.push(el('p', {className: 'muted'}, state.config.driver ? 'Warte auf Messwerte …' : 'Noch kein BMS eingerichtet.'));
   }
-  return [state.paused ? el('p', {className: 'alert'}, (state.sniff.active ? 'Das Programm hört am RS485 nur mit und fragt nicht selbst ab.' : 'Die BMS-Abfrage ist pausiert.') + ' Unter „Einrichten“ kannst du sie fortsetzen.') : null,
+  return [state.neey_free ? el('p', {className: 'alert'}, `Bluetooth ist für die Handy-App freigegeben, noch ${minutesLeft()}. So lange kommen von den Balancern keine neuen Werte, und jeder in Reichweite kann sich mit ihnen verbinden.`) : null,
+    state.paused ? el('p', {className: 'alert'}, (state.sniff.active ? 'Das Programm hört am RS485 nur mit und fragt nicht selbst ab.' : 'Die BMS-Abfrage ist pausiert.') + ' Unter „Einrichten“ kannst du sie fortsetzen.') : null,
     ...recentEvents(), ...errors, el('div', {className: 'packs'}, packs), eventsPart()].filter(Boolean);
 }
 
@@ -500,6 +502,38 @@ function neeyReview() {
       el('button', {onclick: () => { neey.review = false; render(true); }}, 'Zurück')));
 }
 
+const minutesLeft = () => state.neey_free > 90 ? `${Math.ceil(state.neey_free / 60)} Minuten` : `${state.neey_free} Sekunden`;
+
+// Der ESP32 hält die Balancer fest. Für die Handy-App lässt er sie kurz los.
+function freePart() {
+  return el('section', {className: 'card'}, el('h2', {}, 'Bluetooth-Verbindung'),
+    el('p', {id: 'neey-free-status', role: 'status'}),
+    el('div', {className: 'row'}, el('button', {id: 'neey-free', onclick: (e) => action(e.target, state.neey_free ? 'Wird beendet …' : 'Wird freigegeben …', async () => {
+      const minutes = state.neey_free ? 0 : 10;
+      await api('POST', 'neey-free', {minutes});
+      await refresh();
+      freeStatus();
+      return minutes ? 'Freigegeben. Jetzt kommst du mit der Handy-App an die Balancer. Schließ sie danach wieder.' : 'Freigabe beendet.';
+    })})));
+}
+
+function freeText() {
+  if (state.neey_free) return `Für die Handy-App freigegeben, noch ${minutesLeft()}. Danach verbindet sich der ESP32 von selbst wieder.`;
+  if (!state.gateway) return 'Der ESP32 ist noch nicht verbunden.';
+  if (!state.gateway.maxlinks) return 'Diese Firmware verbindet jeden Balancer nur kurz zum Lesen. In den Pausen kann sich jeder in Reichweite verbinden. Ab Firmware 0.3.0 hält der ESP32 die Verbindung dauerhaft.';
+  const count = (link) => state.balancers.filter((b) => b.link === link).length;
+  const held = count('on'), lost = count('off'), rest = count('');
+  return `Dauerhaft verbunden: ${held} von ${state.balancers.length}. Dort kommt niemand mit der Handy-App heran.`
+    + (lost ? ` ${lost} nicht erreichbar, der ESP32 versucht es weiter.` : '')
+    + (rest ? ` ${rest} ohne Dauerverbindung, weil der ESP32 nur ${state.gateway.maxlinks} gleichzeitig schafft. Sie werden abwechselnd gelesen und sind dazwischen frei.` : '');
+}
+
+function freeStatus() {
+  if (!$('neey-free')) return;
+  $('neey-free-status').textContent = freeText();
+  $('neey-free').textContent = state.neey_free ? 'Jetzt wieder verbinden' : 'Bluetooth 10 Minuten freigeben';
+}
+
 function viewNeey() {
   if (state.access.level < 2) return viewLogin('Zum Konfigurieren ist ein Passwort nötig.');
   const list = state.config.balancers;
@@ -550,7 +584,7 @@ function viewNeey() {
         render(true);
         scrollTo(0, 0);
       }}, 'In das Formular laden')))) : null;
-  return [el('div', {className: 'setup'}, neey.results && neeyResults(neey.results), form, backups)];
+  return [el('div', {className: 'setup'}, neey.results && neeyResults(neey.results), freePart(), form, backups)];
 }
 
 // ------------------------------------------------------------------ Einrichten
@@ -1035,6 +1069,7 @@ function render(force) {
     }
   }
   render.job = job.running;
+  freeStatus();
   if ($('sniff-status')) [$('sniff-status').textContent, $('sniff-status').className] = sniffText(state.sniff);
   for (const id of ['influx', 'mqtt']) {
     const e = $(id + '-status');

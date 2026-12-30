@@ -11,6 +11,8 @@ import (
 	"math"
 	"math/rand"
 	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +37,11 @@ type Gateway struct {
 	mu                 sync.Mutex
 	conns              []net.Conn
 	neeySettings       map[int][]byte // geschriebene Einstellungen je Balancer
-	BMSFault           atomic.Int32   // einer der Fehler BMSNotSaved usw.
+	links              int            // Bluetooth-Verbindungen, 0 = Firmware vor 0.3.0
+	held               []string       // dauerhaft verbundene Balancer
+	lost               map[string]bool
+	freeUntil          time.Time
+	BMSFault           atomic.Int32 // einer der Fehler BMSNotSaved usw.
 	bmsSettings        map[[3]byte][]byte
 	bmsClock           map[int]time.Duration // Abweichung der Uhr
 	restarts           map[int]time.Time     // ab wann der Akku wieder antwortet
@@ -43,7 +49,7 @@ type Gateway struct {
 
 // Start oeffnet die beiden Ports auf 127.0.0.1.
 func Start(packs, first int) (*Gateway, error) {
-	g := &Gateway{Packs: packs, First: first, started: time.Now()}
+	g := &Gateway{Packs: packs, First: first, started: time.Now(), links: 4}
 	for i, serve := range []func(net.Conn){g.serveRS485, g.serveBLE} {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -448,6 +454,81 @@ func (g *Gateway) Inject(b []byte) {
 // MAC liefert die Adresse des simulierten Balancers i (ab 1).
 func MAC(i int) string { return fmt.Sprintf("3c:a5:51:00:00:%02x", i) }
 
+// SetLinks aendert die Zahl der Bluetooth-Verbindungen, 0 = Firmware vor 0.3.0.
+func (g *Gateway) SetLinks(n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.links = n
+}
+
+// Held liefert die Balancer, die der ESP32 gerade fuer sich haelt.
+func (g *Gateway) Held() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := []string{}
+	for _, mac := range g.held {
+		if strings.HasPrefix(mac, "3c:a5:51:") && !g.lost[mac] && time.Now().After(g.freeUntil) {
+			out = append(out, mac)
+		}
+	}
+	return out
+}
+
+// Lose laesst die Dauerverbindung abreissen oder wieder entstehen.
+func (g *Gateway) Lose(mac string, lost bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.lost == nil {
+		g.lost = map[string]bool{}
+	}
+	g.lost[mac] = lost
+}
+
+func (g *Gateway) linkInfo() string {
+	held := g.Held()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.links == 0 {
+		return ""
+	}
+	states := ""
+	for _, mac := range g.held {
+		if slices.Contains(held, mac) {
+			states += "1"
+		} else {
+			states += "0"
+		}
+	}
+	if states == "" {
+		states = "-"
+	}
+	return fmt.Sprintf(" maxlinks=%d links=%s free=%d drops=0", g.links, states, max(0, int(time.Until(g.freeUntil).Seconds()+.999)))
+}
+
+// hold verarbeitet HOLD und FREE wie die Firmware ab 0.3.0.
+func (g *Gateway) hold(cmd, arg string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.links == 0 {
+		return "ERR unbekannter Befehl"
+	}
+	if cmd == "FREE" {
+		s, _ := strconv.Atoi(arg)
+		g.freeUntil = time.Now().Add(time.Duration(s) * time.Second)
+		return "OK"
+	}
+	list := strings.Fields(arg)
+	if len(list) > g.links {
+		return "ERR Liste"
+	}
+	g.held = nil
+	for _, item := range list {
+		mac, _, _ := strings.Cut(item, "/")
+		g.held = append(g.held, mac)
+	}
+	return fmt.Sprintf("HOLDING %d", len(list))
+}
+
 func (g *Gateway) serveBLE(c net.Conn) {
 	r := bufio.NewReader(c)
 	connected := 0
@@ -460,7 +541,9 @@ func (g *Gateway) serveBLE(c net.Conn) {
 		cmd, arg, _ := strings.Cut(strings.TrimSpace(line), " ")
 		switch cmd {
 		case "INFO":
-			fmt.Fprintf(c, "INFO fw=%s uptime=%d heap=181000 minheap=172000 rssi=-58 reset=1%s\n", g.firmware(), int(time.Since(g.started).Seconds()), g.infoExtra())
+			fmt.Fprintf(c, "INFO fw=%s uptime=%d heap=181000 minheap=172000 rssi=-58 reset=1%s%s\n", g.firmware(), int(time.Since(g.started).Seconds()), g.infoExtra(), g.linkInfo())
+		case "HOLD", "FREE":
+			fmt.Fprintln(c, g.hold(cmd, arg))
 		case "SCAN":
 			time.Sleep(300 * time.Millisecond)
 			for i := 1; i <= g.Packs; i++ {
@@ -474,7 +557,11 @@ func (g *Gateway) serveBLE(c net.Conn) {
 					connected = i
 				}
 			}
-			if time.Now().Before(busyUntil) {
+			held := connected > 0 && slices.Contains(g.Held(), MAC(connected))
+			g.mu.Lock()
+			full, free := g.links > 0 && len(g.held) >= g.links, time.Now().Before(g.freeUntil)
+			g.mu.Unlock()
+			if !held && (full || free || time.Now().Before(busyUntil)) {
 				connected = 0
 			}
 			if connected == 0 {
@@ -483,8 +570,10 @@ func (g *Gateway) serveBLE(c net.Conn) {
 				fmt.Fprint(c, "CONNECTED\n")
 			}
 		case "DISC":
+			if connected > 0 && !slices.Contains(g.Held(), MAC(connected)) {
+				busyUntil = time.Now().Add(time.Second)
+			}
 			connected = 0
-			busyUntil = time.Now().Add(time.Second)
 			fmt.Fprint(c, "DISCONNECTED\n")
 		case "TX":
 			req, err := hex.DecodeString(arg)
