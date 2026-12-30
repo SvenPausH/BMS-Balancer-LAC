@@ -21,7 +21,13 @@ type sniffer struct {
 	last    time.Time
 	text    strings.Builder
 	state   SniffState
+	pending []byte    // Raw: laufende Nachricht
+	since   time.Time // Raw: ihr Beginn
 }
+
+// sniffGap trennt beim rohen Mithoeren zwei Nachrichten. Das ist deutlich
+// laenger als ein Zeichen und kuerzer als die Denkpause eines BMS.
+const sniffGap = 30 * time.Millisecond
 
 // SniffState zeigt der Oberflaeche, ob etwas ankommt.
 type SniffState struct {
@@ -34,19 +40,24 @@ type SniffState struct {
 	Last    *time.Time `json:"last"`    // letzte Nachricht des anderen Programms
 	Full    bool       `json:"full"`
 	Error   string     `json:"error"`
+	Raw     bool       `json:"raw"` // Protokoll nicht zerlegt, Trennung nach Sendepausen
 }
 
-func (s *sniffer) start() {
+func (s *sniffer) start(raw bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	s.monitor, s.state = bms.Monitor{}, SniffState{Active: true, Started: &now}
+	s.monitor, s.state = bms.Monitor{}, SniffState{Active: true, Started: &now, Raw: raw}
+	s.pending = nil
 	s.text.Reset()
 }
 
 func (s *sniffer) stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state.Raw {
+		s.flushRaw()
+	}
 	s.state.Active = false
 }
 
@@ -73,6 +84,21 @@ func (s *sniffer) feed(b []byte) {
 		return
 	}
 	now := time.Now()
+	if s.state.Raw {
+		if len(s.pending) > 0 && now.Sub(s.last) > sniffGap {
+			s.flushRaw()
+		}
+		if len(b) > 0 {
+			if len(s.pending) == 0 {
+				s.since = now
+			}
+			s.pending, s.last = append(s.pending, b...), now
+			if len(s.pending) >= 4096 {
+				s.flushRaw()
+			}
+		}
+		return
+	}
 	var messages []bms.Message
 	if len(b) > 0 {
 		s.last = now
@@ -95,12 +121,27 @@ func (s *sniffer) feed(b []byte) {
 		if m.Write {
 			s.state.Writes++
 		}
-		if s.text.Len() > sniffMax {
-			s.state.Full = true
-			continue
-		}
-		fmt.Fprintf(&s.text, "%s %s | % X\n", now.Format("2006-01-02 15:04:05.000"), m.Text, m.Raw)
+		s.write(now, m.Text, m.Raw)
 	}
+}
+
+func (s *sniffer) write(at time.Time, text string, raw []byte) {
+	if s.text.Len() > sniffMax {
+		s.state.Full = true
+		return
+	}
+	fmt.Fprintf(&s.text, "%s %s | % X\n", at.Format("2006-01-02 15:04:05.000"), text, raw)
+}
+
+func (s *sniffer) flushRaw() {
+	if len(s.pending) == 0 {
+		return
+	}
+	at := s.last
+	s.state.Other++
+	s.state.Last = &at
+	s.write(s.since, fmt.Sprintf("%d Bytes", len(s.pending)), s.pending)
+	s.pending = nil
 }
 
 // StartSniff haelt die eigene Abfrage an und hoert nur noch zu.
@@ -111,11 +152,8 @@ func (a *App) StartSniff() error {
 	if gateway == "" {
 		return errors.New("bitte zuerst die Adresse des Gateways speichern")
 	}
-	if driver != (bms.RN{}).ID() {
-		return errors.New("Mithören ist bisher nur für den RN150 eingebaut")
-	}
 	a.SetPaused(true)
-	a.sniff.start()
+	a.sniff.start(driver != (bms.RN{}).ID())
 	return nil
 }
 
@@ -127,6 +165,10 @@ func (a *App) sniffText() (string, error) {
 	a.sniff.mu.Lock()
 	text := a.sniff.text.String()
 	a.sniff.mu.Unlock()
+	if s.Raw {
+		return a.scrub(fmt.Sprintf("BMS-Balancer-LAC %s, RS485 roh mitgehört ab %s\nNachrichten: %d, getrennt nach Sendepausen über %d ms\n\n%s",
+			a.Version, s.Started.Format("2006-01-02 15:04:05"), s.Other, sniffGap.Milliseconds(), text)), nil
+	}
 	return a.scrub(fmt.Sprintf("BMS-Balancer-LAC %s, mitgehört ab %s\nNachrichten des anderen Programms und Antworten: %d, davon Schreibbefehle: %d\n"+
 		"Nachrichten der Akkus untereinander (nicht aufgeführt): %d, unlesbare Bytes: %d\n\n%s",
 		a.Version, s.Started.Format("2006-01-02 15:04:05"), s.Other, s.Writes, s.Routine, s.Garbled, text)), nil

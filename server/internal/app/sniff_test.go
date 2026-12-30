@@ -77,6 +77,26 @@ func TestSniff(t *testing.T) {
 	}
 }
 
+func TestSniffRaw(t *testing.T) {
+	var s sniffer
+	s.start(true)
+	s.feed([]byte{0xDD, 0xA5})
+	s.feed([]byte{0x03})
+	s.feed(nil) // noch keine Pause
+	if n := s.snapshot().Other; n != 0 {
+		t.Errorf("%d Nachrichten vor der Pause", n)
+	}
+	time.Sleep(2 * sniffGap)
+	s.feed([]byte{0x77})
+	s.stop() // schreibt auch den Rest
+	if st := s.snapshot(); st.Other != 2 || !st.Raw || st.Active {
+		t.Errorf("%+v", st)
+	}
+	if text := s.text.String(); !strings.Contains(text, "3 Bytes | DD A5 03\n") || !strings.Contains(text, "1 Bytes | 77\n") {
+		t.Error(text)
+	}
+}
+
 // rnFrame baut einen RN-Rahmen mit gueltiger Pruefsumme.
 func rnFrame(address, cid2 byte, info string) string {
 	b, err := hex.DecodeString(strings.ReplaceAll(info, " ", ""))

@@ -33,7 +33,7 @@ func rnNumber(size int, signed bool, format string, factor float64) func(string)
 
 var (
 	rnMV      = rnNumber(2, false, "%.3f V", 0.001)
-	rnMV32    = rnNumber(4, false, "%.2f V", 0.001)
+	rnMV32    = rnNumber(4, false, "%.3f V", 0.001)
 	rnDV      = rnNumber(2, false, "%.1f V", 0.1)
 	rnDiff    = rnNumber(2, false, "%.0f mV", 1)
 	rnMS      = rnNumber(2, false, "%.0f ms", 1)
@@ -79,6 +79,17 @@ func rnTemp(name string) rnField {
 	return rnField{name, 2, func(raw []byte) string {
 		t := int(raw[0])<<8 | int(raw[1])
 		return strings.Replace(fmt.Sprintf("%.1f °C", float64(t-2730)/10), ".", ",", 1)
+	}}
+}
+
+// rnNamed haengt den in der Gobel-Software gesehenen Namen an eine Nummer.
+func rnNamed(name string, names map[int]string) rnField {
+	return rnField{name, 2, func(raw []byte) string {
+		n := int(raw[0])<<8 | int(raw[1])
+		if s := names[n]; s != "" {
+			return fmt.Sprintf("%d (%s)", n, s)
+		}
+		return fmt.Sprint(n)
 	}}
 }
 
@@ -144,7 +155,7 @@ var rnLayouts = map[[2]byte][]rnField{
 	// Die letzten Felder stehen in Response-Inverter-Info der Beschreibung. Das
 	// aeltere Beispiel nennt "Voll ab Ladestand" noch "SOC endoff".
 	{0xC2, 0x40}: {{"Status", 2, rnInverterState}, rnCount("Akkus parallel"), rnCount("CAN-Anschluss"),
-		rnCount16("CAN-Protokoll Nr."), rnCount("RS485-Anschluss"), rnCount16("RS485-Protokoll Nr."),
+		rnNamed("CAN-Protokoll Nr.", map[int]string{10: "Victron"}), rnCount("RS485-Anschluss"), rnNamed("RS485-Protokoll Nr.", map[int]string{5: "PylonV3.5"}),
 		rnDV("Ladeschlussspannung"), rnDV("Entladeschlussspannung"), rnPercent("Ladestand Erhaltungsladung"), rnPercent("Voll ab Ladestand"),
 		rnDA("Max. Ladestrom"), rnDA("Max. Entladestrom"),
 		rnPercent("Zwangsladung Beginn Ladestand"), rnPercent("Zwangsladung Ende Ladestand"),
