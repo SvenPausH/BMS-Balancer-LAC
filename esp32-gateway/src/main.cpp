@@ -1,5 +1,8 @@
 // BMS-Gateway: reiner Uebersetzer zwischen RS485/Bluetooth und WLAN.
 //
+// Copyright (C) 2026 SvenPausH. GNU General Public License v3 mit Zusatzerlaubnis
+// fuer die Funk-Bibliotheken von Espressif, siehe LICENSE-EXCEPTION.txt.
+//
 // Der ESP32 kennt weder das BMS- noch das Neey-Protokoll. Er reicht nur Bytes
 // durch, alles andere macht das Go-Programm.
 //
@@ -10,6 +13,11 @@
 // Ist ein Schluessel eingestellt, beginnt jede Verbindung zu 2485 und 2486 mit
 //   ESP32: AUTH <zufallszahl>      Client: AUTH <hmac>      ESP32: OK
 // hmac = HMAC-SHA256(schluessel, "<zufallszahl>:<port>") als Hex.
+//
+// Fest verbunden: Das Go-Programm handelt ueber /pair einen Schluessel aus.
+// Danach sperrt die Webseite Einstellungen und Update, beides geht nur noch
+// verschluesselt ueber /manage und /firmware (siehe "Verwaltung"). Loesen kann
+// das Go-Programm oder wer am Geraet steht (siehe "Loesen am Geraet").
 
 #include <Arduino.h>
 #include <ESPmDNS.h>
@@ -23,9 +31,13 @@
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <lwip/sockets.h>
-#include <mbedtls/md.h>
+#include <mbedtls/sha256.h>
 
-static const char *FW_VERSION = "0.1.5";
+#include "pairing.h"
+
+#define FW_VERSION "0.2.0"
+// Daran erkennt das Go-Programm eine passende Datei und ihre Version.
+static const char FW_MARKER[] = "BMS-GATEWAY-FIRMWARE=" FW_VERSION;
 static const uint16_t PORT_RS485 = 2485;
 static const uint16_t PORT_BLE = 2486;
 static const char *DEFAULT_PASSWORD = "bmsgateway";
@@ -37,12 +49,26 @@ static const uint32_t TRIAL_OK_MS = 60UL * 1000;
 static const uint32_t TRIAL_FAIL_MS = 5UL * 60 * 1000;
 static const uint32_t MIN_HEAP_BLOCK = 10 * 1024;
 static const uint8_t BUTTON_PIN = 0;
+static const uint32_t BUTTON_RELEASE_MS = 10UL * 1000;
+static const uint32_t BUTTON_ERASE_MS = 25UL * 1000;
+static const uint8_t POWER_CYCLES = 5;
+static const uint32_t POWER_COUNT_MS = 1000;   // so lange muss der Strom mindestens an sein
+static const uint32_t POWER_STABLE_MS = 10UL * 1000;  // danach gilt der Start als normal
+static const uint32_t HELLO_MS = 30UL * 1000;
+static const int ROAM_WEAK_DBM = -72;                 // erst darunter lohnt sich die Suche
+static const int ROAM_BETTER_DB = 10;                 // so viel staerker muss der andere sein
+static const uint32_t ROAM_WEAK_MS = 2UL * 60 * 1000;  // so lange schwach
+static const uint32_t ROAM_PAUSE_MS = 15UL * 60 * 1000;  // zwischen zwei Suchen
+static const uint32_t WIFI_TRY_MS = 60UL * 1000;
+static const uint32_t WIFI_CONTACT_MS = 2UL * 60 * 1000;
+
+SET_LOOP_TASK_STACK_SIZE(12 * 1024);  // der Schluesselaustausch braucht mehr als ueblich
 
 // ------------------------------------------------------------------ Neustarts
 
 // Steht im RTC-Speicher: uebersteht Neustarts, aber keinen Stromausfall. So
 // muss dafuer nichts in den Flash geschrieben werden.
-enum Why : uint32_t { WHY_NONE, WHY_SETTINGS, WHY_UPDATE, WHY_WIFI, WHY_HEAP, WHY_BLE, WHY_TRIAL, WHY_BUTTON };
+enum Why : uint32_t { WHY_NONE, WHY_SETTINGS, WHY_UPDATE, WHY_WIFI, WHY_HEAP, WHY_BLE, WHY_TRIAL, WHY_BUTTON, WHY_PAIRED, WHY_UNPAIRED, WHY_RELEASED };
 struct RestartLog {
   uint32_t magic, count, why;
 };
@@ -75,8 +101,11 @@ static const char *restartText() {
     case WHY_WIFI: return "WLAN zu lange weg";
     case WHY_HEAP: return "Speicher zu knapp";
     case WHY_BLE: return "Bluetooth hing";
-    case WHY_TRIAL: return "neue Firmware ohne WLAN, zur&uuml;ck zur alten";
+    case WHY_TRIAL: return "neue Firmware ohne Verbindung, zur&uuml;ck zur alten";
     case WHY_BUTTON: return "Einstellungen per Taster gel&ouml;scht";
+    case WHY_PAIRED: return "mit dem Go-Programm verbunden";
+    case WHY_UNPAIRED: return "Verbindung im Go-Programm gel&ouml;st";
+    case WHY_RELEASED: return "Verbindung am Ger&auml;t gel&ouml;st";
   }
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "Strom eingeschaltet";
@@ -136,7 +165,12 @@ struct Settings {
   String ssid, wifiPass, host, devPass, key;
   uint8_t rxPin, txPin;
   uint32_t baud;
+  bool paired;           // key stammt vom Go-Programm, die Webseite ist gesperrt
+  uint32_t peer;         // IP des Go-Programms
+  uint16_t peerPort[2];  // seine Weboberflaeche: Port aus dem Browser, eigener Port
 } cfg;
+// key und paired aendern sich nur mit einem Neustart, weil auch der
+// Bluetooth-Task sie liest.
 
 static Preferences prefs;
 
@@ -152,11 +186,15 @@ static void loadSettings() {
   cfg.rxPin = prefs.getUChar("rx", 16);
   cfg.txPin = prefs.getUChar("tx", 17);
   cfg.baud = prefs.getUInt("baud", 9600);
+  cfg.paired = prefs.getBool("paired", false) && cfg.key.length();
+  cfg.peer = prefs.getUInt("peer", 0);
+  cfg.peerPort[0] = prefs.getUShort("port1", 0);
+  cfg.peerPort[1] = prefs.getUShort("port2", 0);
   prefs.end();
 }
 
 // Schreibt die Einstellungen und liest sie zur Kontrolle zurueck.
-static bool saveSettings() {
+static bool saveSettings(const Settings &cfg) {
   if (!prefs.begin("gateway", false)) return false;
   prefs.putString("ssid", cfg.ssid);
   prefs.putString("wpass", cfg.wifiPass);
@@ -166,10 +204,15 @@ static bool saveSettings() {
   prefs.putUChar("rx", cfg.rxPin);
   prefs.putUChar("tx", cfg.txPin);
   prefs.putUInt("baud", cfg.baud);
+  prefs.putBool("paired", cfg.paired);
+  prefs.putUInt("peer", cfg.peer);
+  prefs.putUShort("port1", cfg.peerPort[0]);
+  prefs.putUShort("port2", cfg.peerPort[1]);
   bool ok = prefs.getString("ssid", "") == cfg.ssid && prefs.getString("wpass", "") == cfg.wifiPass &&
             prefs.getString("host", "") == cfg.host && prefs.getString("dpass", "") == cfg.devPass &&
             prefs.getString("key", "") == cfg.key && prefs.getUChar("rx", 0) == cfg.rxPin &&
-            prefs.getUChar("tx", 0) == cfg.txPin && prefs.getUInt("baud", 0) == cfg.baud;
+            prefs.getUChar("tx", 0) == cfg.txPin && prefs.getUInt("baud", 0) == cfg.baud &&
+            prefs.getBool("paired", !cfg.paired) == cfg.paired;
   prefs.end();
   return ok;
 }
@@ -199,26 +242,28 @@ static void enableKeepalive(WiFiClient &client) {
 
 // ------------------------------------------------------------------- Schluessel
 
-static String toHex(const uint8_t *data, size_t len) {
-  static const char *digits = "0123456789abcdef";
-  String out;
-  out.reserve(len * 2);
-  for (size_t i = 0; i < len; i++) {
-    out += digits[data[i] >> 4];
-    out += digits[data[i] & 15];
-  }
-  return out;
+// Zeitpunkt des letzten Kontakts, bei dem sich jemand mit dem Schluessel
+// ausgewiesen hat. 0 = seit dem Start noch keiner.
+static volatile uint32_t lastTrusted = 0;
+static void trusted() { lastTrusted = millis() | 1; }
+
+static int randomBytes(void *, unsigned char *out, size_t len) {
+  esp_fill_random(out, len);
+  return 0;
+}
+
+static std::string randomHex(size_t len) {
+  std::string raw(len, '\0');
+  esp_fill_random(&raw[0], len);
+  return pairing::toHex(raw);
 }
 
 // Prueft einen neuen Client. Der Schluessel selbst geht nie durchs Netz.
 static bool clientAllowed(WiFiClient &client, uint16_t port) {
   if (!cfg.key.length()) return true;
-  uint8_t random[16], mac[32];
-  esp_fill_random(random, sizeof(random));
-  String nonce = toHex(random, sizeof(random));
-  client.print("AUTH " + nonce + "\n");
-  String line;
-  for (uint32_t start = millis(); millis() - start < 1500 && line.length() < 80;) {
+  std::string nonce = randomHex(16), line;
+  client.print(("AUTH " + nonce + "\n").c_str());
+  for (uint32_t start = millis(); millis() - start < 1500 && line.size() < 80;) {
     if (!client.available()) {
       if (!client.connected()) return false;
       delay(2);
@@ -228,15 +273,11 @@ static bool clientAllowed(WiFiClient &client, uint16_t port) {
     if (c == '\n') break;
     line += c;
   }
-  String message = nonce + ":" + String(port);
-  if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)cfg.key.c_str(),
-                      cfg.key.length(), (const uint8_t *)message.c_str(), message.length(), mac) != 0)
-    return false;
-  String want = "AUTH " + toHex(mac, sizeof(mac));
-  uint8_t diff = line.length() != want.length();
-  for (unsigned int i = 0; i < want.length() && i < line.length(); i++) diff |= line[i] ^ want[i];
-  client.print(diff ? "DENIED\n" : "OK\n");
-  return diff == 0;
+  std::string mac = pairing::hmac(cfg.key.c_str(), nonce + ":" + std::to_string(port));
+  bool ok = !mac.empty() && pairing::same(line, "AUTH " + pairing::toHex(mac));
+  client.print(ok ? "OK\n" : "DENIED\n");
+  if (ok) trusted();
+  return ok;
 }
 
 // ----------------------------------------------------------------------- RS485
@@ -425,14 +466,20 @@ static void bleWrite(const String &hex) {
   if (!bleChar->writeValue(data, len, false)) bleReply("ERR Schreiben");
 }
 
+// Feste Texte, damit auch der Bluetooth-Task sie gefahrlos lesen kann.
+static const char *volatile wifiResult = "-";   // letzter Wechsel: try, ok, nowifi, nocontact, nosave
+static const char *volatile helloResult = "-";  // letzte eigene Meldung beim Go-Programm: ok, failed
+
 static String infoFields() {
-  char s[200];
+  char s[260];
   snprintf(s, sizeof(s),
-           "fw=%s uptime=%u heap=%u minheap=%u block=%u minblock=%u rssi=%d reset=%d restarts=%u why=%u",
+           "fw=%s uptime=%u heap=%u minheap=%u block=%u minblock=%u rssi=%d reset=%d restarts=%u why=%u "
+           "paired=%d trial=%d wifi=%s hello=%s",
            FW_VERSION, (unsigned)uptimeSeconds(), (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMinFreeHeap(), (unsigned)largestBlock(),
            (unsigned)min(minBlock, largestBlock()), (int)WiFi.RSSI(), (int)esp_reset_reason(),
-           (unsigned)restartLog.count, (unsigned)lastWhy);
+           (unsigned)restartLog.count, (unsigned)lastWhy, (int)cfg.paired, (int)onTrial, wifiResult,
+           helloResult);
   return s;
 }
 
@@ -490,6 +537,7 @@ static void bleTask(void *) {
     if (bleTcpConnected && bleTcp.available()) {
       char c = bleTcp.read();
       if (c == '\n') {
+        if (cfg.key.length()) trusted();
         bleHandleLine(line);
         line = "";
       } else if (line.length() < 200) {
@@ -532,16 +580,118 @@ static void wifiSetup() {
   WiFi.persistent(false);
   WiFi.setHostname(cfg.host.c_str());
   WiFi.setAutoReconnect(true);
+  // Vorgabe waere der erste gefundene Access Point statt des staerksten.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   if (!cfg.ssid.length()) return startAp();
   WiFi.mode(WIFI_STA);
   WiFi.begin(cfg.ssid.c_str(), cfg.wifiPass.c_str());
   wifiLostSince = millis();
 }
 
+// Ein neues WLAN gilt erst, wenn sich das Go-Programm darueber gemeldet hat.
+// Bis dahin steht es nur im Arbeitsspeicher: Auch ein Stromausfall bringt das
+// alte zurueck.
+static struct {
+  bool active;
+  String oldSsid, oldPass;
+  uint32_t since, ipSince, lastTry;
+} wifiTry;
+
+static void wifiSwitch(const String &ssid, const String &pass) {
+  cfg.ssid = ssid;
+  cfg.wifiPass = pass;
+  WiFi.disconnect();
+  delay(200);
+  WiFi.begin(cfg.ssid.c_str(), cfg.wifiPass.c_str());
+}
+
+static void wifiTryStart(const String &ssid, const String &pass) {
+  wifiTry.active = true;
+  wifiTry.oldSsid = cfg.ssid;
+  wifiTry.oldPass = cfg.wifiPass;
+  wifiResult = "try";
+  wifiSwitch(ssid, pass);
+  wifiTry.since = wifiTry.lastTry = millis();
+  wifiTry.ipSince = 0;
+}
+
+static void wifiTryBack(const char *why) {
+  wifiTry.active = false;
+  wifiResult = why;
+  wifiSwitch(wifiTry.oldSsid, wifiTry.oldPass);
+  wifiLostSince = millis() | 1;
+}
+
+static void wifiTryLoop() {
+  uint32_t now = millis();
+  if (now - wifiTry.since < 3000) return;  // die alte Verbindung baut sich noch ab
+  if (WiFi.status() != WL_CONNECTED) {
+    wifiTry.ipSince = 0;
+    if (now - wifiTry.since > WIFI_TRY_MS) return wifiTryBack("nowifi");
+    if (now - wifiTry.lastTry > 20000) {
+      wifiTry.lastTry = now;
+      WiFi.begin(cfg.ssid.c_str(), cfg.wifiPass.c_str());
+    }
+    return;
+  }
+  if (!wifiTry.ipSince) wifiTry.ipSince = now | 1;
+  uint32_t contact = lastTrusted;
+  if (contact && (int32_t)(contact - wifiTry.ipSince) > 0) {
+    if (!saveSettings(cfg)) return wifiTryBack("nosave");
+    wifiTry.active = false;
+    wifiLostSince = 0;
+    wifiResult = "ok";
+  } else if (now - wifiTry.since > WIFI_TRY_MS + WIFI_CONTACT_MS) {
+    wifiTryBack("nocontact");
+  }
+}
+
+// Mehrere Access Points mit demselben Namen: Bleibt der Empfang schwach, nach
+// einem deutlich staerkeren suchen und wechseln. Von selbst tut der ESP32 das
+// nicht. Suche und Wechsel stoeren die Verbindung kurz, deshalb selten.
+static void roamLoop() {
+  static uint32_t lastCheck = 0, weakSince = 0, lastScan = 0;
+  static bool scanning = false;
+  if (scanning) {
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING && millis() - lastScan < 20000) return;
+    scanning = false;
+    int best = -127;
+    for (int i = 0; i < n; i++)
+      if (WiFi.SSID(i) == cfg.ssid) best = max(best, (int)WiFi.RSSI(i));
+    WiFi.scanDelete();
+    if (WiFi.status() == WL_CONNECTED && best >= WiFi.RSSI() + ROAM_BETTER_DB) {
+      Serial.printf("Access Point mit %d statt %d dBm gefunden\n", best, (int)WiFi.RSSI());
+      wifiSwitch(cfg.ssid, cfg.wifiPass);
+    }
+    return;
+  }
+  if (millis() - lastCheck < 5000) return;
+  lastCheck = millis();
+  if (WiFi.status() != WL_CONNECTED || WiFi.RSSI() >= ROAM_WEAK_DBM) {
+    weakSince = 0;
+    return;
+  }
+  if (!weakSince) weakSince = millis() | 1;
+  if (millis() - weakSince < ROAM_WEAK_MS || (lastScan && millis() - lastScan < ROAM_PAUSE_MS)) return;
+  if (neeyConnected) {  // lieber zwischen zwei Balancern
+    lastCheck = millis() - 4500;
+    return;
+  }
+  lastScan = millis() | 1;
+  scanning = WiFi.scanNetworks(true, false, false, 120) == WIFI_SCAN_RUNNING;
+}
+
 static void wifiLoop() {
   static uint32_t lastTry = 0;
   static bool mdns = false;
   static uint32_t connectedSince = 0;
+  if (wifiTry.active) return wifiTryLoop();
+  // Fest verbunden besteht neue Firmware die Probe erst, wenn sich auch das
+  // Go-Programm wieder anmelden konnte.
+  bool reachable = !cfg.paired || lastTrusted;
+  if (onTrial && !reachable && millis() > TRIAL_FAIL_MS) restartNow(WHY_TRIAL);
   if (!cfg.ssid.length()) {
     if (millis() > TRIAL_OK_MS) trialPassed();
     return;
@@ -549,7 +699,7 @@ static void wifiLoop() {
   if (WiFi.status() == WL_CONNECTED) {
     wifiLostSince = 0;
     if (!connectedSince) connectedSince = millis() | 1;
-    if (millis() - connectedSince > TRIAL_OK_MS) trialPassed();
+    if (reachable && millis() - connectedSince > TRIAL_OK_MS) trialPassed();
     // Der Chip kann sich fuer verbunden halten, obwohl nichts mehr ankommt.
     // Meldet sich lange niemand, das WLAN deshalb neu aufbauen.
     if (bleTcpConnected || (rs485Client && rs485Client.connected())) lastContact = millis();
@@ -558,6 +708,7 @@ static void wifiLoop() {
       WiFi.reconnect();
     }
     if (!mdns) mdns = MDNS.begin(cfg.host.c_str());
+    if (!apActive) roamLoop();
     if (apActive && WiFi.softAPgetStationNum() == 0) {
       apActive = false;
       WiFi.softAPdisconnect(true);
@@ -638,7 +789,8 @@ static void pageStatus() {
   row("Letzter Start", String(restartText()) + ", " + String(restartLog.count) +
                            " Neustarts seit Strom an");
   row("WLAN", WiFi.status() == WL_CONNECTED
-                  ? esc(cfg.ssid) + ", " + WiFi.localIP().toString() + ", " + String(WiFi.RSSI()) + " dBm"
+                  ? esc(cfg.ssid) + ", " + WiFi.localIP().toString() + ", " + String(WiFi.RSSI()) + " dBm, Access Point " +
+                        WiFi.BSSIDstr()
                   : String("nicht verbunden"));
   row("Freier Speicher", String(ESP.getFreeHeap() / 1024) + " kB (Minimum " +
                              String(ESP.getMinFreeHeap() / 1024) + " kB)");
@@ -647,20 +799,38 @@ static void pageStatus() {
   row("RS485-Anschluss", "RX GPIO" + String(cfg.rxPin) + ", TX GPIO" + String(cfg.txPin) + ", " +
                    String(cfg.baud) + " Baud");
   row("RS485 Bytes", "gesendet " + String(rs485Tx) + ", empfangen " + String(rs485Rx));
-  row("Datenports", cfg.key.length() ? "mit Schl&uuml;ssel gesch&uuml;tzt" : "offen f&uuml;r alle im Netz");
+  row("Zugriff", cfg.paired ? "<b>fest mit dem Go-Programm verbunden</b>, hier nur Anzeige" :
+                 cfg.key.length() ? "mit Schl&uuml;ssel gesch&uuml;tzt" : "offen f&uuml;r alle im Netz");
   h += "</table><p>Ein Balancer wird nur kurz zum Lesen verbunden. Die Seite aktualisiert sich "
-       "alle 5 Sekunden.<p><a href=/setup>Einstellungen und Update</a>";
+       "alle 5 Sekunden.<p>";
+  h += cfg.paired ? "Einstellungen und Update gehen nur noch im Go-Programm. L&ouml;sen: dort auf "
+                    "&bdquo;Verbindung l&ouml;sen&ldquo;, oder hier den Taster BOOT (IO0) im Betrieb 10 "
+                    "Sekunden halten, oder f&uuml;nfmal hintereinander den Strom f&uuml;r etwa 4 Sekunden "
+                    "einschalten."
+                  : "<a href=/setup>Einstellungen und Update</a>";
   web.sendHeader("Refresh", "5");
   web.send(200, "text/html", h);
 }
 
+static void finish(int code, const String &text) {
+  web.send(code, "text/html", String(PAGE_HEAD) + "<p>" + text + "<p><a href=/>Zur&uuml;ck</a>");
+}
+
+// Fest verbunden aendert nur noch das Go-Programm etwas.
+static bool locked() {
+  if (cfg.paired) finish(403, "Dieses Gateway ist fest mit dem Go-Programm verbunden. &Auml;ndern geht nur dort.");
+  return cfg.paired;
+}
+
 static void pageSetup() {
-  if (!authorized()) return;
+  if (locked() || !authorized()) return;
   lastContact = millis();
   String h;
   h.reserve(4096);
   h = PAGE_HEAD;
-  h += "<form method=post action=/save>";
+  h += "<p>Am einfachsten: hier nur das WLAN eintragen und danach im Go-Programm unter "
+       "&bdquo;Einrichten&ldquo; auf &bdquo;Verbinden&ldquo; dr&uuml;cken. Alles Weitere geht dann dort."
+       "<form method=post action=/save>";
   auto field = [&](const char *label, const char *name, const String &value, const char *extra) {
     h += "<label>" + String(label) + "<input name=" + name + " value=\"" + esc(value) + "\" " + extra + "></label>";
   };
@@ -683,12 +853,8 @@ static void pageSetup() {
   web.send(200, "text/html", h);
 }
 
-static void finish(int code, const String &text) {
-  web.send(code, "text/html", String(PAGE_HEAD) + "<p>" + text + "<p><a href=/>Zur&uuml;ck</a>");
-}
-
 static void actionSave() {
-  if (!authorized()) return;
+  if (locked() || !authorized()) return;
   int rx = web.arg("rx").toInt(), tx = web.arg("tx").toInt();
   long baud = web.arg("baud").toInt();
   if (!usablePin(rx, false) || !usablePin(tx, true) || rx == tx)
@@ -711,7 +877,7 @@ static void actionSave() {
   cfg.rxPin = rx;
   cfg.txPin = tx;
   cfg.baud = baud;
-  if (!saveSettings())
+  if (!saveSettings(cfg))
     return finish(500, "Die Einstellungen lie&szlig;en sich nicht sicher speichern. Bitte noch einmal versuchen.");
   trialPassed();  // sonst braechte der Neustart die alte Firmware zurueck
   finish(200, "Gespeichert. Das Gateway startet neu.");
@@ -724,7 +890,7 @@ static void updateUpload() {
   HTTPUpload &up = web.upload();
   esp_task_wdt_reset();
   if (up.status == UPLOAD_FILE_START) {
-    updateAllowed = web.authenticate("admin", cfg.devPass.c_str());
+    updateAllowed = !cfg.paired && web.authenticate("admin", cfg.devPass.c_str());
     if (updateAllowed) {
       trialPassed();
       Update.begin(UPDATE_SIZE_UNKNOWN);
@@ -742,7 +908,7 @@ static void updateUpload() {
 }
 
 static void actionUpdate() {
-  if (!authorized()) return;
+  if (locked() || !authorized()) return;
   bool ok = updateAllowed && Update.isFinished() && !Update.hasError();
   updateAllowed = false;
   if (!ok) return finish(500, "Update fehlgeschlagen, die alte Firmware bleibt aktiv.");
@@ -750,20 +916,398 @@ static void actionUpdate() {
   restartPending = WHY_UPDATE;
 }
 
-// Taster (GPIO0) 6 Sekunden halten: Einstellungen loeschen.
+// ------------------------------------------------------------------ Verwaltung
+//
+//   GET  /manage    offen: Version, Name, ob schon verbunden, boot und ctr
+//   POST /pair      Schluesselaustausch in zwei Schritten (pub, dann proof)
+//   POST /manage    verschluesselter Befehl, siehe runCommand
+//   POST /firmware  neue Firmware, vorher mit cmd=firmware angekuendigt
+//
+// boot wechselt mit jedem Start, ctr mit jedem Befehl. Beide stecken im Zweck
+// der Nachricht, deshalb laesst sich keine ein zweites Mal verwenden.
+
+static std::string bootId;
+static uint32_t commandCount = 1;
+static pairing::Exchange exchange;
+static std::string pendingKey;  // ausgehandelt, aber noch nicht benutzt
+static uint32_t exchangeAt = 0, pendingAt = 0;
+static uint8_t pairFailures = 0;
+static uint32_t pairLockedAt = 0;
+static String wifiWanted, wifiWantedPass;
+static bool helloSoon = false;
+
+static struct {
+  bool armed;      // angekuendigt
+  bool receiving;  // Daten laufen ein
+  bool done;       // vollstaendig und geprueft
+  uint32_t at, size, got;
+  std::string sha;
+  mbedtls_sha256_context hash;
+} fwUpload;
+
+static void manageInfo() {
+  lastContact = millis();
+  std::string out = "fw=" FW_VERSION;
+  out += "\nname=BMS-Gateway-" + std::string(chipSuffix().c_str());
+  out += "\nstate=" + std::string(cfg.paired ? "paired" : cfg.key.length() ? "key" : "free");
+  out += "\nownpass=" + std::string(cfg.devPass == DEFAULT_PASSWORD ? "0" : "1");
+  out += "\nboot=" + bootId + "\nctr=" + std::to_string(commandCount) + "\n";
+  web.send(200, "text/plain", out.c_str());
+}
+
+static void pairStep() {
+  lastContact = millis();
+  if (cfg.paired) return web.send(409, "text/plain", "paired");
+  if (pairFailures >= 5 && millis() - pairLockedAt < 60000) return web.send(429, "text/plain", "wait");
+  if (web.hasArg("pub")) {
+    pendingKey.clear();
+    if (!exchange.begin(web.arg("pub").c_str(), randomBytes)) return web.send(400, "text/plain", "pub");
+    exchangeAt = millis();
+    return web.send(200, "text/plain", exchange.pub.c_str());
+  }
+  if (exchange.transcript.empty() || millis() - exchangeAt > 30000) return web.send(400, "text/plain", "expired");
+  bool ok = pairing::same(web.arg("proof").c_str(), exchange.proof("go", cfg.devPass.c_str()));
+  std::string answer = exchange.proof("esp", cfg.devPass.c_str());
+  if (ok) {
+    pendingKey = exchange.key();
+    pendingAt = millis();
+    pairFailures = 0;
+  } else {
+    if (pairFailures >= 5) pairFailures = 0;
+    if (++pairFailures >= 5) pairLockedAt = millis();
+  }
+  exchange.transcript.clear();  // jeder Versuch braucht einen neuen Austausch
+  web.send(ok ? 200 : 403, "text/plain", ok ? answer.c_str() : "password");
+}
+
+// Merkt sich, wo das Go-Programm zu finden ist. Im Flash steht es nur, wenn es
+// sich geaendert hat, und hoechstens alle 10 Minuten neu.
+static void rememberPeer(uint32_t ip, uint16_t port1, uint16_t port2) {
+  static uint32_t savedAt = 0;
+  static bool dirty = false;
+  if (ip && (ip != cfg.peer || (port1 && port1 != cfg.peerPort[0]) || (port2 && port2 != cfg.peerPort[1]))) {
+    cfg.peer = ip;
+    if (port1) cfg.peerPort[0] = port1;
+    if (port2) cfg.peerPort[1] = port2;
+    dirty = true;
+  }
+  if (!dirty || (savedAt && millis() - savedAt < 10UL * 60 * 1000)) return;
+  dirty = false;
+  savedAt = millis() | 1;
+  if (!prefs.begin("gateway", false)) return;
+  prefs.putUInt("peer", cfg.peer);
+  prefs.putUShort("port1", cfg.peerPort[0]);
+  prefs.putUShort("port2", cfg.peerPort[1]);
+  prefs.end();
+}
+
+static int number(pairing::Fields &f, const char *name) {
+  auto it = f.find(name);
+  return it == f.end() ? -1 : atoi(it->second.c_str());
+}
+
+static std::string statusText() {
+  std::string out = "ok=1\nfw=" FW_VERSION "\nname=BMS-Gateway-" + std::string(chipSuffix().c_str());
+  auto add = [&](const char *name, const std::string &value) { out += "\n" + std::string(name) + "=" + value; };
+  add("ssid", (wifiTry.active ? wifiTry.oldSsid : cfg.ssid).c_str());
+  add("host", cfg.host.c_str());
+  add("rx", std::to_string(cfg.rxPin));
+  add("tx", std::to_string(cfg.txPin));
+  add("baud", std::to_string(cfg.baud));
+  add("wifi", wifiResult);
+  add("hello", helloResult);
+  add("trial", onTrial ? "1" : "0");
+  return out + "\n";
+}
+
+// Fuehrt einen Befehl aus und liefert die Antwort: "ok=1" oder "error=...".
+static std::string runCommand(pairing::Fields &f) {
+  const std::string cmd = f["cmd"];
+  if (cmd == "status") return statusText();
+  if (cmd == "hello") {
+    helloResult = "-";
+    helloSoon = true;
+    return "ok=1\n";
+  }
+  if (wifiTry.active || wifiWanted.length()) return "error=Gerade wird ein neues WLAN ausprobiert\n";
+  if (cmd == "wifi") {
+    if (f["ssid"].empty() || f["ssid"].size() > 32 || f["pass"].size() > 63) return "error=WLAN-Angaben ungültig\n";
+    wifiWanted = f["ssid"].c_str();
+    wifiWantedPass = f["pass"].c_str();
+    wifiResult = "try";
+    return "ok=1\n";
+  }
+  if (cmd == "set") {
+    Settings next = cfg;
+    int rx = number(f, "rx"), tx = number(f, "tx"), baud = number(f, "baud");
+    if (!usablePin(rx, false) || !usablePin(tx, true) || rx == tx) return "error=Diese Pins sind nicht nutzbar\n";
+    if (baud < 1200 || baud > 115200) return "error=Baudrate ungültig\n";
+    if (f["host"].empty() || f["host"].size() > 31) return "error=Name im Netz ungültig\n";
+    next.rxPin = rx;
+    next.txPin = tx;
+    next.baud = baud;
+    next.host = f["host"].c_str();
+    if (!saveSettings(next)) return "error=Speichern fehlgeschlagen\n";
+    trialPassed();  // sonst braechte der Neustart die alte Firmware zurueck
+    restartPending = WHY_SETTINGS;
+    return "ok=1\n";
+  }
+  if (cmd == "unpair") {
+    Settings next = cfg;
+    next.key = "";
+    next.paired = false;
+    if (!saveSettings(next)) return "error=Speichern fehlgeschlagen\n";
+    trialPassed();
+    restartPending = WHY_UNPAIRED;
+    return "ok=1\n";
+  }
+  if (cmd == "firmware") {
+    int size = number(f, "size");
+    if (onTrial) return "error=Die jetzige Firmware läuft noch auf Probe, bitte eine Minute warten\n";
+    if (size <= 0 || (uint32_t)size > ESP.getFreeSketchSpace() || f["sha"].size() != 64) return "error=Firmware passt nicht\n";
+    fwUpload.armed = true;
+    fwUpload.receiving = fwUpload.done = false;
+    fwUpload.at = millis();
+    fwUpload.size = size;
+    fwUpload.sha = f["sha"];
+    return "ok=1\n";
+  }
+  return "error=Unbekannter Befehl\n";
+}
+
+static void manageCommand() {
+  lastContact = millis();
+  std::string body = web.arg("plain").c_str(), text, nonce;
+  std::string order = bootId + ":" + std::to_string(commandCount);
+  std::string key = cfg.paired ? cfg.key.c_str() : "";
+  bool first = !cfg.paired && !pendingKey.empty() && millis() - pendingAt < 60000;
+  if (first) key = pendingKey;
+  if (!pairing::open(key, "befehl:" + order, body, text, &nonce)) return web.send(403, "text/plain", "denied");
+  commandCount++;
+  trusted();
+  pairing::Fields f = pairing::parse(text);
+  uint32_t ip = (uint32_t)web.client().remoteIP();
+  std::string answer;
+  if (first) {
+    // Der erste gueltige Befehl zeigt, dass auch das Go-Programm den
+    // Schluessel hat. Erst jetzt wird die Verbindung dauerhaft.
+    Settings next = cfg;
+    next.key = key.c_str();
+    next.paired = true;
+    next.peer = ip;
+    next.peerPort[0] = max(0, number(f, "port1"));
+    next.peerPort[1] = max(0, number(f, "port2"));
+    if (saveSettings(next)) {
+      trialPassed();
+      restartPending = WHY_PAIRED;
+      answer = statusText();
+    } else {
+      saveSettings(cfg);
+      answer = "error=Speichern fehlgeschlagen\n";
+    }
+    pendingKey.clear();
+  } else {
+    rememberPeer(ip, max(0, number(f, "port1")), max(0, number(f, "port2")));
+    answer = restartPending == WHY_NONE ? runCommand(f) : "error=Das Gateway startet gerade neu\n";
+  }
+  web.send(200, "text/plain", pairing::seal(key, "antwort:" + order + ":" + nonce, answer, randomBytes).c_str());
+}
+
+static void firmwareUpload() {
+  HTTPRaw &raw = web.raw();
+  esp_task_wdt_reset();
+  if (raw.status == RAW_START) {
+    fwUpload.receiving = fwUpload.armed && millis() - fwUpload.at < 60000;
+    fwUpload.armed = false;
+    if (!fwUpload.receiving) return;
+    fwUpload.got = 0;
+    mbedtls_sha256_init(&fwUpload.hash);
+    mbedtls_sha256_starts_ret(&fwUpload.hash, 0);
+    if (!Update.begin(fwUpload.size)) fwUpload.receiving = false;
+  } else if (!fwUpload.receiving) {
+    return;
+  } else if (raw.status == RAW_WRITE) {
+    fwUpload.got += raw.currentSize;
+    mbedtls_sha256_update_ret(&fwUpload.hash, raw.buf, raw.currentSize);
+    if (fwUpload.got > fwUpload.size || Update.write(raw.buf, raw.currentSize) != raw.currentSize) {
+      Update.abort();
+      fwUpload.receiving = false;
+    }
+  } else if (raw.status == RAW_END) {
+    // Erst pruefen, dann scharf schalten: Die Pruefsumme kam verschluesselt.
+    std::string sum(32, '\0');
+    mbedtls_sha256_finish_ret(&fwUpload.hash, (unsigned char *)&sum[0]);
+    fwUpload.receiving = false;
+    if (fwUpload.got == fwUpload.size && pairing::same(pairing::toHex(sum), fwUpload.sha)) fwUpload.done = Update.end();
+    else Update.abort();
+  } else {
+    Update.abort();
+    fwUpload.receiving = false;
+  }
+}
+
+static void firmwareDone() {
+  bool ok = fwUpload.done;
+  fwUpload.done = false;
+  web.send(ok ? 200 : 400, "text/plain", ok ? "OK" : "failed");
+  if (ok) restartPending = WHY_UPDATE;
+}
+
+// Meldet sich beim Go-Programm, wenn das sich nicht von selbst verbindet, zum
+// Beispiel weil dieses Gateway eine neue IP-Adresse bekommen hat.
+static void helloLoop() {
+  static uint32_t aloneSince = 0, last = 0;
+  static uint8_t which = 0;
+  if (!cfg.paired) return;
+  if (bleTcpConnected) rememberPeer(bleTcpPeer, 0, 0);
+  if (WiFi.status() != WL_CONNECTED || (bleTcpConnected && !helloSoon)) {
+    aloneSince = 0;
+    return;
+  }
+  uint32_t now = millis();
+  if (!aloneSince) aloneSince = now | 1;
+  if (!helloSoon && (now - aloneSince < 10000 || (last && now - last < HELLO_MS))) return;
+  last = now | 1;
+  helloSoon = false;
+  for (int i = 0; i < 2; i++, which ^= 1) {
+    uint16_t port = cfg.peerPort[which];
+    if (!cfg.peer || !port) continue;
+    WiFiClient client;
+    if (!client.connect(IPAddress(cfg.peer), port, 1500)) continue;
+    std::string text = "ip=" + std::string(WiFi.localIP().toString().c_str()) + "\nfw=" FW_VERSION "\n";
+    std::string body = pairing::seal(cfg.key.c_str(), "meldung", text, randomBytes);
+    std::string request = "POST /api/gateway/hello HTTP/1.1\r\nHost: " +
+                          std::string(IPAddress(cfg.peer).toString().c_str()) +
+                          "\r\nX-BMS: 1\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " +
+                          std::to_string(body.size()) + "\r\n\r\n" + body;
+    client.write((const uint8_t *)request.data(), request.size());
+    std::string answer;
+    for (uint32_t start = millis(); millis() - start < 1500 && answer.size() < 600;) {
+      if (client.available()) answer += (char)client.read();
+      else if (!client.connected()) break;
+      else delay(2);
+    }
+    client.stop();
+    if (answer.find("HELLO-OK") != std::string::npos) {
+      helloResult = "ok";
+      return;
+    }
+  }
+  helloResult = "failed";
+}
+
+// ------------------------------------------------------------ Loesen am Geraet
+
+// Vergisst das Go-Programm und setzt das Passwort der Webseite zurueck. WLAN
+// und RS485-Anschluss bleiben.
+static void releaseHere() {
+  Settings next = cfg;
+  if (wifiTry.active) {
+    next.ssid = wifiTry.oldSsid;
+    next.wifiPass = wifiTry.oldPass;
+  }
+  next.key = "";
+  next.paired = false;
+  next.devPass = DEFAULT_PASSWORD;
+  saveSettings(next);
+  trialPassed();
+  restartNow(WHY_RELEASED);
+}
+
+// Taster (GPIO0): nach 10 Sekunden loslassen loest die Verbindung, nach 25
+// Sekunden sind alle Einstellungen geloescht.
 static void buttonLoop() {
   static uint32_t pressed = 0;
-  if (digitalRead(BUTTON_PIN) == HIGH) {
-    pressed = 0;
-  } else if (!pressed) {
+  bool down = digitalRead(BUTTON_PIN) == LOW;
+  uint32_t held = pressed ? millis() - pressed : 0;
+  if (down && !pressed) {
     pressed = millis() | 1;
-  } else if (millis() - pressed > 6000) {
+  } else if (down && held > BUTTON_ERASE_MS) {
     if (prefs.begin("gateway", false)) {
       prefs.clear();
       prefs.end();
     }
     trialPassed();
     restartNow(WHY_BUTTON);
+  } else if (!down) {
+    pressed = 0;
+    if (held > BUTTON_RELEASE_MS) releaseHere();
+  }
+}
+
+// Fuer Platinen ohne Taster: fuenfmal hintereinander nur kurz einschalten.
+//
+// Der Stromausfall loescht den Arbeitsspeicher, also muss im Flash mitgezaehlt
+// werden. Das geschieht in einem eigenen Sektor im sonst ungenutzten
+// SPIFFS-Bereich, damit die Einstellungen dabei nie angefasst werden: Jeder
+// Start haengt ein Wort an, nach 10 Sekunden Betrieb eines mehr. Geloescht wird
+// der Sektor erst, wenn er voll ist. Nur echtes Einschalten zaehlt, nicht
+// Absturz, Watchdog oder Unterspannung.
+static const uint32_t MARK_START = 0x54524154, MARK_RUNNING = 0x4E55524E, MARK_FREE = 0xFFFFFFFF;
+static const uint32_t MARKS = SPI_FLASH_SEC_SIZE / 4;
+static const esp_partition_t *markPart = nullptr;
+static uint32_t markBase = 0, markNext = 0;
+static uint8_t shortStarts = 0;  // Starts seit dem letzten normalen Betrieb
+
+static void marksInit() {
+  markPart = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
+  if (!markPart || markPart->size < SPI_FLASH_SEC_SIZE) {
+    markPart = nullptr;
+    return;
+  }
+  markBase = markPart->size - SPI_FLASH_SEC_SIZE;
+  uint32_t part[64];
+  bool free = false, foreign = false;
+  for (uint32_t at = 0; at < MARKS; at += 64) {
+    if (esp_partition_read(markPart, markBase + at * 4, part, sizeof(part)) != ESP_OK) {
+      markPart = nullptr;
+      return;
+    }
+    for (uint32_t word : part) {
+      if (word == MARK_FREE) {
+        free = true;
+        continue;
+      }
+      if (free || (word != MARK_START && word != MARK_RUNNING)) foreign = true;
+      markNext++;
+      shortStarts = word == MARK_START ? shortStarts + 1 : 0;
+    }
+  }
+  if (foreign) {  // Reste einer anderen Firmware: vor dem ersten Eintrag loeschen
+    shortStarts = 0;
+    markNext = MARKS;
+  }
+}
+
+static void mark(uint32_t word) {
+  if (!markPart) return;
+  if (markNext >= MARKS) {
+    if (esp_partition_erase_range(markPart, markBase, SPI_FLASH_SEC_SIZE) != ESP_OK) return;
+    markNext = 0;
+    // Den bisherigen Zaehlerstand mitnehmen.
+    for (uint8_t i = 1; word == MARK_START && i < shortStarts; i++)
+      esp_partition_write(markPart, markBase + 4 * markNext++, &word, 4);
+  }
+  esp_partition_write(markPart, markBase + 4 * markNext++, &word, 4);
+}
+
+static void powerLoop() {
+  static uint8_t step = 0;
+  uint32_t now = esp_timer_get_time() / 1000;
+  if (step == 0 && now > POWER_COUNT_MS) {
+    if (esp_reset_reason() == ESP_RST_POWERON) {
+      step = 1;
+      shortStarts++;
+      mark(MARK_START);
+      if (shortStarts >= POWER_CYCLES) releaseHere();  // der Neustart beendet das Zaehlen
+    } else {
+      step = 2;
+      if (shortStarts) mark(MARK_RUNNING);
+    }
+  } else if (step == 1 && now > POWER_STABLE_MS) {
+    step = 2;
+    shortStarts = 0;
+    mark(MARK_RUNNING);
   }
 }
 
@@ -774,8 +1318,9 @@ void setup() {
   restartInit();
   trialInit();
   loadSettings();
+  marksInit();
   pinMode(BUTTON_PIN, INPUT_PULLUP);
-  Serial.printf("\nBMS-Gateway %s, Reset-Grund %d\n", FW_VERSION, (int)esp_reset_reason());
+  Serial.printf("\n%s, Reset-Grund %d\n", FW_MARKER, (int)esp_reset_reason());
 
   // Haengt ein Task laenger als WDT_SECONDS, startet der Chip von selbst neu.
   esp_task_wdt_init(WDT_SECONDS, true);
@@ -796,6 +1341,11 @@ void setup() {
   web.on("/setup", HTTP_GET, pageSetup);
   web.on("/save", HTTP_POST, actionSave);
   web.on("/update", HTTP_POST, actionUpdate, updateUpload);
+  bootId = randomHex(8);
+  web.on("/manage", HTTP_GET, manageInfo);
+  web.on("/manage", HTTP_POST, manageCommand);
+  web.on("/pair", HTTP_POST, pairStep);
+  web.on("/firmware", HTTP_POST, firmwareDone, firmwareUpload);
   web.begin();
 }
 
@@ -806,7 +1356,14 @@ void loop() {
   rs485Loop();
   web.handleClient();
   buttonLoop();
+  powerLoop();
+  helloLoop();
   heapLoop();
+  if (wifiWanted.length()) {
+    delay(1000);  // die Antwort soll noch ankommen
+    wifiTryStart(wifiWanted, wifiWantedPass);
+    wifiWanted = "";
+  }
   if (restartPending != WHY_NONE) {
     delay(1000);
     restartNow(restartPending);

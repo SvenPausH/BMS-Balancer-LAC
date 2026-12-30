@@ -22,6 +22,7 @@ import (
 // Gateway ist ein simulierter ESP32.
 type Gateway struct {
 	RS485Port, BLEPort int
+	WebPort            int // Verwaltung wie in der Firmware ab 0.2.0, siehe manage.go
 	Packs              int
 	Key                string       // Schluessel wie in der Firmware ab 0.1.4, leer = offen
 	First              int          // BMS-Adresse des ersten Akkus
@@ -29,6 +30,7 @@ type Gateway struct {
 	Noisy              atomic.Bool  // Akkus reden wie am echten Bus dazwischen
 	NeeyFault          atomic.Int32 // 1: quittiert, speichert aber nicht; 2: antwortet beim Schreiben nicht; 3: trennt nach dem ersten Schreiben
 	started            time.Time
+	manage             manage
 	listeners          []net.Listener
 	mu                 sync.Mutex
 	conns              []net.Conn
@@ -56,6 +58,10 @@ func Start(packs, first int) (*Gateway, error) {
 			g.BLEPort = port
 		}
 		go g.accept(l, serve)
+	}
+	if err := g.startManage(); err != nil {
+		g.Close()
+		return nil, err
 	}
 	return g, nil
 }
@@ -454,7 +460,7 @@ func (g *Gateway) serveBLE(c net.Conn) {
 		cmd, arg, _ := strings.Cut(strings.TrimSpace(line), " ")
 		switch cmd {
 		case "INFO":
-			fmt.Fprintf(c, "INFO fw=Simulation uptime=%d heap=181000 minheap=172000 rssi=-58 reset=1\n", int(time.Since(g.started).Seconds()))
+			fmt.Fprintf(c, "INFO fw=%s uptime=%d heap=181000 minheap=172000 rssi=-58 reset=1%s\n", g.firmware(), int(time.Since(g.started).Seconds()), g.infoExtra())
 		case "SCAN":
 			time.Sleep(300 * time.Millisecond)
 			for i := 1; i <= g.Packs; i++ {

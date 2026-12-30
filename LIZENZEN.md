@@ -26,7 +26,11 @@ Verwendung in einem Programm unter GPL v3, solange ihre Hinweise erhalten bleibe
   Text: `lizenzen/Apache-2.0.txt`.
 - **Go** (Laufzeit und Standardbibliothek, BSD mit drei Klauseln) steckt im fertigen
   Programm. Text im Release und im Container: `lizenzen/Go-LICENSE.txt`.
-- Erst beim Bauen der ESP32-Firmware geladen, nicht in diesem Repository:
-  **NimBLE-Arduino** (Apache-2.0), **Arduino-Core für den ESP32** (LGPL-2.1) und
-  **ESP-IDF** (Apache-2.0, einzelne Teile BSD und MIT). Die Funk-Bibliotheken von
-  Espressif darin gibt es nur in fertig übersetzter Form.
+- **Fertige ESP32-Firmware**: Beim Bauen kommen **NimBLE-Arduino** (Apache-2.0),
+  **Arduino-Core für den ESP32** (LGPL-2.1 oder später, einzelne Teile Apache-2.0 und MIT)
+  und **ESP-IDF** (Apache-2.0, einzelne Teile BSD und MIT) dazu. Die Funk-Bibliotheken von
+  Espressif darin stehen ebenfalls unter Apache-2.0, es gibt sie aber nur fertig übersetzt.
+  Dafür hat die Firmware eine Zusatzerlaubnis zur GPL v3:
+  `esp32-gateway/LICENSE-EXCEPTION.txt`. Hinweise und Quellen: `lizenzen/esp32-firmware.txt`,
+  Text der LGPL: `lizenzen/LGPL-2.1.txt`, im Release zusammen in
+  `esp32-firmware-lizenzen.tar.gz`.

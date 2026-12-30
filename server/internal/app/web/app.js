@@ -9,6 +9,7 @@ const debug = {minutes: '15', device: '', problem: '', values: ''}; // Angaben z
 let events = null;     // Protokoll, nur solange die Seite offen ist
 let loginNeeded = false; // ohne Anmeldung gibt es nichts zu sehen
 let access = null;     // bearbeiteter Passwortschutz
+let esp = null;        // Gateway-Karte: gefundener ESP32, seine Einstellungen, Eingaben
 let neey = null;       // bearbeitete Neey-Einstellungen
 let settings = null;   // gelesene BMS-Einstellungen {address, list}
 
@@ -27,9 +28,10 @@ const num = (v, digits) => v.toLocaleString('de-DE', {minimumFractionDigits: dig
 const row = (name, value) => [el('dt', {}, name), el('dd', {}, value)];
 
 async function api(method, path, body) {
+  const file = body instanceof Blob;
   const r = await fetch('api/' + path, {
-    method, headers: {'X-BMS': '1', 'Content-Type': 'application/json'},
-    body: body === undefined ? undefined : JSON.stringify(body),
+    method, headers: {'X-BMS': '1', 'Content-Type': file ? 'application/octet-stream' : 'application/json'},
+    body: body === undefined || file ? body : JSON.stringify(body),
   });
   const data = await r.json();
   if (r.status === 401) {
@@ -567,8 +569,12 @@ function field(label, object, key, attrs) {
     el('input', {value: object[key], ...attrs, oninput: (e) => { object[key] = number ? Number(e.target.value) : e.target.value; }}));
 }
 
-const check = (label, object, key, onchange) => el('label', {className: 'check'},
-  el('input', {type: 'checkbox', checked: object[key], onchange: (e) => { object[key] = e.target.checked; if (onchange) onchange(); }}), label);
+const check = (label, object, key, onchange, save) => el('label', {className: 'check'},
+  el('input', {type: 'checkbox', checked: object[key], onchange: (e) => {
+    object[key] = e.target.checked;
+    if (onchange) onchange();
+    if (save) save(e.target.checked);
+  }}), label);
 const secret = (label, object, key) => field(label, object, key, {type: 'password', autocomplete: 'new-password',
   onfocus: (e) => e.target.select()});
 
@@ -694,6 +700,156 @@ function sniffText(s) {
   return [(s.other ? `Läuft, letzte ${age(s.last)}. ` : 'Läuft. ') + counts + (s.full ? ' Der Speicher ist voll, bitte speichern.' : ''), s.other ? '' : 'muted'];
 }
 
+// ---- ESP32: fest verbinden, WLAN, Firmware
+
+const espAction = (button, text, work) => action(button, text, async () => {
+  const result = await work();
+  await refresh();
+  if (draft) Object.assign(draft, {gateway: state.config.gateway, gateway_key: state.config.gateway_key, gateway_paired: state.config.gateway_paired});
+  render(true);
+  return result;
+});
+
+async function loadEsp() {
+  const mine = esp;
+  mine.loading = true;
+  try {
+    const s = await api('POST', 'gateway/settings');
+    mine.settings = {host: s.host, rx: Number(s.rx), tx: Number(s.tx), baud: Number(s.baud)};
+    mine.wifi.ssid = s.ssid;
+    mine.name = s.name;
+  } catch (e) {
+    mine.error = e.message;
+  }
+  mine.loading = false;
+  if (esp === mine && location.hash === '#einrichten') render(true);
+}
+
+// Nach dem Klick auf „Verbinden“: Was wurde unter der Adresse gefunden?
+function foundPart() {
+  const f = esp.found;
+  const plain = el('button', {onclick: (e) => action(e.target, 'Wird gespeichert …', async () => { esp = null; return saveDraft(); })}, 'Nur benutzen, ohne feste Verbindung');
+  if (f.old) {
+    return el('div', {className: 'found'}, el('p', {}, 'Dort antwortet ein ESP32, dessen Firmware noch keine feste Verbindung kennt. Nötig ist mindestens 0.2.0.'),
+      el('p', {className: 'muted'}, 'Die Datei ', el('strong', {}, 'esp32-firmware-….bin'), ' aus dem ',
+        el('a', {href: 'https://github.com/SvenPausH/BMS-Balancer-LAC/releases/latest', target: '_blank', rel: 'noopener'}, 'neuesten Release'),
+        ' laden und einmal auf der Webseite des ESP32 unter „Einstellungen und Update“ hochladen. Danach hier wieder auf „Verbinden“ drücken.'),
+      el('div', {className: 'row'}, plain));
+  }
+  const title = `${f.name} mit Firmware ${f.firmware} gefunden.`;
+  if (f.state === 'paired') {
+    return el('div', {className: 'found'}, el('p', {}, title + ' Er ist schon fest mit einem Go-Programm verbunden.'),
+      el('p', {className: 'muted'}, 'Bitte dort lösen oder am Gerät: den Taster BOOT (IO0) im Betrieb 10 Sekunden halten und loslassen. Ohne Taster fünfmal hintereinander den Strom für etwa 4 Sekunden einschalten.'));
+  }
+  return el('form', {className: 'found', onsubmit: (e) => {
+    e.preventDefault();
+    espAction(e.target.querySelector('.main'), 'Wird verbunden …', async () => {
+      await api('POST', 'gateway/pair', {gateway: draft.gateway, password: esp.password});
+      esp = null;
+      return 'Fest verbunden. Der ESP32 startet kurz neu.';
+    });
+  }}, el('p', {}, el('strong', {}, title + ' Dauerhaft verbinden?')),
+  el('p', {className: 'muted'}, 'Beide tauschen dann einen Schlüssel aus. Die Webseite des ESP32 zeigt nur noch an, ändern geht nur hier. Lösen lässt sich die Verbindung hier oder am Gerät.'),
+  f.own_password ? el('div', {className: 'row'}, field('Passwort der ESP32-Webseite (Benutzer admin)', esp, 'password', {type: 'password', autocomplete: 'off', required: true})) : null,
+  el('div', {className: 'row'}, el('button', {className: 'main', type: 'submit'}, 'Ja, dauerhaft verbinden'), Object.assign(plain, {type: 'button'})));
+}
+
+function firmwarePart(paired) {
+  const f = state.firmware, now = (state.gateway || {}).fw;
+  const running = state.gateway_job.running;
+  return [el('h3', {}, 'Firmware'),
+    el('p', {}, (now ? `Im ESP32 läuft ${now}. ` : '') + (f.newer ? `Neu verfügbar: ${f.latest}.` : f.error ? f.error + '.'
+      : f.latest ? `Auf GitHub gibt es ${f.latest}${f.latest === now ? ', also dieselbe' : ''}.` : f.checked ? 'Im neuesten Release liegt keine Firmware.' : '')),
+    check('Einmal am Tag auf GitHub nach neuer Firmware suchen', {on: !state.config.skip_firmware_check}, 'on', null, async (on) => {
+      try {
+        await api('PUT', 'config', {...state.config, skip_firmware_check: !on});
+        if (draft) draft.skip_firmware_check = !on;
+        await refresh();
+      } catch (e) {
+        notice('Fehler: ' + e.message);
+      }
+    }),
+    el('div', {className: 'row'},
+      paired && f.newer ? el('button', {className: 'main', disabled: running, onclick: (e) => espAction(e.target, '', async () => { await api('POST', 'gateway/firmware/install'); })}, `Firmware ${f.latest} einspielen`) : null,
+      el('button', {onclick: (e) => espAction(e.target, 'GitHub wird gefragt …', async () => { await api('POST', 'gateway/firmware/check'); })}, 'Jetzt suchen'),
+      paired ? el('label', {}, 'oder Datei von Hand', el('input', {type: 'file', accept: '.bin', disabled: running, onchange: (e) => {
+        const file = e.target.files[0];
+        if (file) espAction(e.target, 'Datei wird gelesen …', async () => { await api('POST', 'gateway/firmware/upload', file); });
+      }})) : null),
+    paired ? el('p', {className: 'muted'}, 'Eingespielt wird nur auf Knopfdruck. Läuft die neue Firmware nicht richtig an, nimmt der ESP32 wieder die alte.')
+      : f.newer ? el('p', {className: 'muted'}, 'Zum Einspielen von hier aus zuerst fest verbinden.') : null];
+}
+
+function pairedPart() {
+  if (!esp.settings && !esp.loading && !esp.error) loadEsp();
+  const running = state.gateway_job.running, lost = !!state.gateway_error;
+  const hello = (state.gateway || {}).hello;
+  const form = (work, ...children) => el('form', {onsubmit: (e) => { e.preventDefault(); work(e.target.querySelector('button')); }}, children);
+  return [
+    el('p', {}, el('strong', {}, 'Fest verbunden' + (esp.name ? ' mit ' + esp.name : '')), '. ',
+      hello === 'ok' ? 'Bekommt der ESP32 eine neue IP-Adresse, meldet er sich von selbst.'
+        : hello === 'failed' ? 'Der ESP32 erreicht dieses Programm nicht von sich aus. Bekommt er eine neue IP-Adresse, trag sie bitte hier ein.' : ''),
+    esp.release ? el('div', {className: 'found'},
+      el('p', {}, 'Verbindung wirklich lösen? Die Webseite des ESP32 ist danach wieder offen, und jeder im Heimnetz kann seine Datenports benutzen.'),
+      lost ? el('p', {className: 'muted'}, 'Der ESP32 ist gerade nicht erreichbar. „Nur hier vergessen“ löscht den Schlüssel im Programm, der ESP32 bleibt gesperrt und muss am Gerät gelöst werden: Taster BOOT (IO0) im Betrieb 10 Sekunden halten und loslassen, oder fünfmal hintereinander den Strom für etwa 4 Sekunden einschalten.') : null,
+      el('div', {className: 'row'}, [false, lost ? true : null].filter((v) => v !== null).map((force) =>
+        el('button', {disabled: running, onclick: (e) => espAction(e.target, 'Wird gelöst …', async () => {
+          await api('POST', 'gateway/unpair', {force});
+          esp = null;
+          return force ? 'Schlüssel vergessen.' : 'Verbindung gelöst.';
+        })}, force ? 'Nur hier vergessen' : 'Ja, lösen')),
+      el('button', {onclick: () => { esp.release = false; render(true); }}, 'Abbrechen')))
+      : el('div', {className: 'row'}, el('button', {disabled: running, onclick: () => { esp.release = true; render(true); }}, 'Verbindung lösen'),
+        lost ? el('button', {disabled: running, onclick: (e) => probe(e.target)}, 'Neu verbinden') : null),
+    esp.found ? foundPart() : null,
+    esp.settings ? [
+      form((button) => espAction(button, '', async () => {
+        await api('PUT', 'gateway/wifi', esp.wifi);
+        esp.wifi.password = '';
+      }), el('h3', {}, 'WLAN des ESP32'),
+      el('div', {className: 'row'}, field('WLAN-Name', esp.wifi, 'ssid', {maxLength: 32, required: true}),
+        field('WLAN-Passwort', esp.wifi, 'password', {type: 'password', autocomplete: 'new-password', maxLength: 63}),
+        el('button', {type: 'submit', disabled: running}, 'WLAN wechseln')),
+      el('p', {className: 'muted'}, 'Der ESP32 probiert das neue WLAN erst aus. Klappt es nicht, benutzt er nach spätestens vier Minuten wieder das alte.')),
+      form((button) => espAction(button, 'Wird gespeichert …', async () => {
+        await api('PUT', 'gateway/settings', esp.settings);
+        return 'Gespeichert. Der ESP32 startet kurz neu.';
+      }), el('h3', {}, 'RS485-Anschluss des ESP32'),
+      el('div', {className: 'row'}, field('RX-Pin (GPIO)', esp.settings, 'rx', {type: 'number', min: 0, max: 39}),
+        field('TX-Pin (GPIO)', esp.settings, 'tx', {type: 'number', min: 0, max: 39}),
+        field('Baud', esp.settings, 'baud', {type: 'number', min: 1200, max: 115200}),
+        field('Name im Netz', esp.settings, 'host', {maxLength: 31, pattern: '[A-Za-z0-9\\-]+', required: true}),
+        el('button', {type: 'submit', disabled: running}, 'Speichern'))),
+    ] : esp.error ? el('p', {}, 'Einstellungen des ESP32 nicht gelesen: ' + esp.error + ' ',
+      el('button', {onclick: () => { esp.error = ''; render(true); }}, 'Noch einmal')) : el('p', {className: 'muted'}, 'Einstellungen des ESP32 werden gelesen …')];
+}
+
+const probe = (button) => action(button, 'ESP32 wird gesucht …', async () => {
+  esp.found = null;
+  esp.password = '';
+  try {
+    esp.found = await api('POST', 'gateway/probe', {gateway: draft.gateway});
+  } finally {
+    render(true);
+  }
+});
+
+function gatewayPart() {
+  if (!esp) esp = {found: null, password: '', wifi: {ssid: '', password: ''}, settings: null, error: '', loading: false, release: false};
+  const paired = state.config.gateway_paired;
+  const save = () => el('button', {className: paired ? 'main' : '', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern');
+  return el('section', {className: 'card'}, el('h2', {}, '1. Gateway (ESP32)'),
+    el('div', {className: 'row'}, field('IP-Adresse', draft, 'gateway', {placeholder: '192.168.1.50'}),
+      paired ? save() : el('button', {className: 'main', onclick: (e) => probe(e.target)}, 'Verbinden')),
+    el('p', {id: 'gateway-status', role: 'status'}),
+    el('p', {id: 'gateway-job', role: 'status'}),
+    paired ? pairedPart() : esp.found ? foundPart() : null,
+    paired ? null : el('details', {}, el('summary', {}, 'Ohne feste Verbindung benutzen'),
+      el('p', {className: 'muted'}, 'Für ältere Firmware oder einen Schlüssel, der auf der Webseite des ESP32 von Hand eingetragen wurde.'),
+      el('div', {className: 'row'}, secret('Schlüssel (falls eingerichtet)', draft, 'gateway_key'), save())),
+    state.config.gateway ? firmwarePart(paired) : null);
+}
+
 function viewSetup() {
   if (state.access.level < 2) return viewLogin('Zum Konfigurieren ist ein Passwort nötig.');
   if (!draft) draft = structuredClone(state.config);
@@ -702,11 +858,7 @@ function viewSetup() {
   for (const a of known) if (!draft.pack_names.some((p) => p.address === a)) draft.pack_names.push({address: a, name: ''});
   draft.pack_names.sort((a, b) => a.address - b.address);
 
-  const gateway = el('section', {className: 'card'}, el('h2', {}, '1. Gateway (ESP32)'),
-    el('div', {className: 'row'}, field('IP-Adresse', draft, 'gateway', {placeholder: '192.168.1.50'}),
-      secret('Schlüssel (falls eingerichtet)', draft, 'gateway_key'),
-      el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Speichern')),
-    el('p', {id: 'gateway-status', role: 'status'}));
+  const gateway = gatewayPart();
 
   const current = driverInfo(draft.driver);
   if (searchFor === null) searchFor = current && !current.auto ? current.id : '';
@@ -719,7 +871,7 @@ function viewSetup() {
     el('div', {className: 'row'}, el('label', {}, 'BMS-Typ', el('select', {id: 'bms-type', onchange: (e) => { searchFor = e.target.value; render(true); }},
       el('option', {value: '', selected: !wanted}, 'Automatisch suchen (probiert RN150 und PACE PC200)'),
       state.drivers.map((d) => el('option', {value: d.id, selected: d.id === searchFor}, d.name + (d.tested ? '' : ' (ungetestet)')))))),
-    el('p', {className: 'muted'}, `Der ESP32 muss dafür auf ${(wanted || auto[0]).baud} Baud stehen (Webseite des ESP32, „Einstellungen und Update“).`,
+    el('p', {className: 'muted'}, `Der ESP32 muss dafür auf ${(wanted || auto[0]).baud} Baud stehen (${state.config.gateway_paired ? 'oben unter „RS485-Anschluss des ESP32“' : 'Webseite des ESP32, „Einstellungen und Update“'}).`,
       wanted && !wanted.tested ? ' Dieses Protokoll ist nur mit Beispieldaten geprüft, noch nicht an einem echten BMS. Es liest nur und verstellt nichts.' : ''),
     el('div', {className: 'row'}, el('button', {className: 'main', disabled: !state.config.gateway, onclick: (e) =>
       action(e.target, 'BMS wird gesucht. Das kann eine Minute dauern.', async () => {
@@ -841,7 +993,7 @@ function gatewayText() {
   if (state.gateway_error) return state.gateway_error;
   if (!state.gateway) return 'ESP32 wird verbunden …';
   const g = state.gateway;
-  return `ESP32 verbunden, Firmware ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm`;
+  return `ESP32 verbunden, Firmware ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm` + (state.firmware.newer ? `, neue Firmware ${state.firmware.latest} verfügbar` : '');
 }
 
 const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#neey': viewNeey, '#einrichten': viewSetup, '#protokoll': viewLog};
@@ -872,6 +1024,17 @@ function render(force) {
     status.textContent = gatewayText();
     status.className = state.gateway_error ? 'bad' : 'muted';
   }
+  const job = state.gateway_job;
+  if ($('gateway-job')) {
+    $('gateway-job').textContent = job.text.charAt(0).toUpperCase() + job.text.slice(1);
+    $('gateway-job').className = job.failed ? 'bad' : job.running ? '' : 'muted';
+    if (render.job && !job.running && !force) { // Knöpfe wieder freigeben
+      render.job = false;
+      esp.settings = null;
+      return render(true);
+    }
+  }
+  render.job = job.running;
   if ($('sniff-status')) [$('sniff-status').textContent, $('sniff-status').className] = sniffText(state.sniff);
   for (const id of ['influx', 'mqtt']) {
     const e = $(id + '-status');
@@ -880,7 +1043,10 @@ function render(force) {
 }
 
 async function refresh() {
+  const before = state && state.config.gateway;
   state = await api('GET', 'state');
+  // Hat sich der ESP32 unter einer neuen Adresse gemeldet, gilt sie auch im Formular.
+  if (draft && draft.gateway === before) draft.gateway = state.config.gateway;
   events = location.hash === '#protokoll' ? await api('GET', 'events') : null;
 }
 
@@ -911,12 +1077,12 @@ async function tick() {
 
 $('logout').addEventListener('click', (e) => action(e.target, '', async () => {
   await api('POST', 'logout');
-  draft = access = neey = searchFor = null;
+  draft = access = neey = searchFor = esp = null;
   await refresh().catch(() => {});
   render(true);
 }));
 addEventListener('hashchange', () => {
-  draft = access = neey = searchFor = null;
+  draft = access = neey = searchFor = esp = null;
   notice('');
   render(true);
   if (location.hash === '#protokoll') refresh().then(() => render(true)).catch(() => {});

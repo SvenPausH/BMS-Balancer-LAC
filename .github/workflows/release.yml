@@ -1,7 +1,7 @@
 name: Release
 
 # Steht auf main eine neue Versionsnummer in server/main.go, werden der Container und ein
-# Release mit den Programmen für Linux veröffentlicht. Sonst wird nur gebaut und getestet.
+# Release mit den Programmen für Linux und der ESP32-Firmware veröffentlicht. Sonst wird nur gebaut und getestet.
 on:
   push:
     branches: [main]
@@ -51,8 +51,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install platformio==6.1.18 && pip install --break-system-packages esptool==4.8.1
+      - run: packaging/firmware.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
   image:
-    needs: build
+    needs: [build, firmware]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -86,7 +99,7 @@ jobs:
 
   release:
     if: needs.build.outputs.publish == 'true'
-    needs: [build, image]
+    needs: [build, firmware, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -98,6 +111,12 @@ jobs:
         with:
           name: dist
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: firmware
+          path: dist
+      - name: Prüfsummen
+        run: cd dist && rm -f SHA256SUMS && sha256sum -- * > /tmp/sums && mv /tmp/sums SHA256SUMS
       - name: Veröffentlichen
         env:
           GH_TOKEN: ${{ github.token }}

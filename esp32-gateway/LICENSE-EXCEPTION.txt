@@ -1,0 +1,31 @@
+BMS-Balancer-LAC, ESP32 gateway firmware
+Copyright (C) 2026 SvenPausH
+
+The firmware in this directory is licensed under the GNU General Public License,
+version 3 (see the file LICENSE in the main directory), with the following
+additional permission:
+
+    Additional permission under GNU GPL version 3 section 7
+
+    If you modify the ESP32 gateway firmware, or any covered work based on it, by
+    linking or combining it with the Wi-Fi, Bluetooth, coexistence and radio (PHY)
+    libraries that Espressif Systems provides only in compiled form with ESP-IDF or
+    with the Arduino core for the ESP32 (or a modified version of those libraries),
+    the copyright holders grant you additional permission to convey the resulting
+    work. The Corresponding Source for a non-source form of such a combination does
+    not need to include the source code of those libraries.
+
+    This permission applies only to the ESP32 gateway firmware, not to the other
+    parts of BMS-Balancer-LAC. All other terms of the GNU General Public License,
+    version 3, remain in force.
+
+--------------------------------------------------------------------------------
+
+Sinngemäß auf Deutsch (maßgeblich ist der englische Text):
+
+Wer die ESP32-Firmware mit den Bibliotheken für WLAN, Bluetooth und Funk verbindet, die es von
+Espressif nur fertig übersetzt gibt, darf das Ergebnis weitergeben. Den Quellcode dieser
+Bibliotheken muss er nicht mitliefern. Das gilt nur für die ESP32-Firmware, nicht für den
+Rest von BMS-Balancer-LAC. Alles andere aus der GPL v3 gilt unverändert.
+
+Wer an der Firmware mitarbeitet, stellt seinen Beitrag unter dieselben Bedingungen.

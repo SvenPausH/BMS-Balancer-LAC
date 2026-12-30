@@ -285,6 +285,8 @@ func needs(r *http.Request) int {
 	path := r.URL.Path
 	switch {
 	case !strings.HasPrefix(path, "/api/"), path == "/api/login", path == "/api/logout",
+		path == "/api/gateway/hello", // prueft den Schluessel selbst
+
 		path == "/api/access" && r.Method == http.MethodGet:
 		return levelNone
 	case r.Method == http.MethodGet, r.Method == http.MethodHead, strings.HasPrefix(path, "/api/settings/"):

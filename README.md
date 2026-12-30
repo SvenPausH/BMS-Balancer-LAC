@@ -121,6 +121,18 @@ entfernen. Meldet PlatformIO fehlende udev-Regeln, steht die Lösung in der
 
 ### Firmware übertragen
 
+**Mit der fertigen Datei**, ohne VS Code: `esp32-gateway-….-komplett.bin` aus dem
+[neuesten Release](https://github.com/SvenPausH/BMS-Balancer-LAC/releases/latest) laden. Den
+USB-Seriell-Adapter anschließen wie unten in Schritt 3, dann:
+
+```
+python3 -m venv ~/esptool
+~/esptool/bin/pip install esptool==4.8.1
+~/esptool/bin/esptool.py --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 esp32-gateway-*-komplett.bin
+```
+
+**Selbst gebaut:**
+
 1. In VS Code die Erweiterung **PlatformIO IDE** installieren.
 2. Den Ordner `esp32-gateway` öffnen.
 3. Einen USB-Seriell-Adapter (3,3-V-Pegel) an den Programmieranschluss des Moduls
@@ -133,8 +145,9 @@ entfernen. Meldet PlatformIO fehlende udev-Regeln, steht die Lösung in der
 Das überschreibt die BSC-Firmware samt Einstellungen. Wer zurück will, sichert vorher den
 ganzen Chip: [ESP32 mit BSC-Firmware umstellen](docs/bsc-umflashen.md).
 
-Spätere Versionen lassen sich ohne Kabel über die Webseite des Gateways einspielen
-(Datei `.pio/build/gateway/firmware.bin`).
+Spätere Versionen spielt das Go-Programm ohne Kabel ein, sobald beide
+[fest verbunden](#esp32-fest-verbinden) sind. Ohne feste Verbindung geht es über die Webseite
+des Gateways, mit `esp32-firmware-….bin` aus dem Release.
 
 ### WLAN einrichten
 
@@ -144,7 +157,7 @@ Spätere Versionen lassen sich ohne Kabel über die Webseite des Gateways einspi
 4. Die neue IP-Adresse steht im Router. Am besten dort fest vergeben.
 
 Ist das WLAN länger als eine Minute weg, öffnet das Gateway wieder sein eigenes
-WLAN. Taster IO0 sechs Sekunden halten löscht alle Einstellungen.
+WLAN. Den Taster IO0 (BOOT) im Betrieb 25 Sekunden halten löscht alle Einstellungen.
 
 ## 2. Go-Programm starten
 
@@ -224,10 +237,12 @@ Heimnetz, nicht ins Internet. Passwörter dafür: siehe „Passwortschutz“.
 
 Unter „Einrichten“:
 
-1. IP-Adresse des ESP32 speichern.
+1. IP-Adresse des ESP32 eintragen und auf „Verbinden“ drücken, siehe
+   [ESP32 fest verbinden](#esp32-fest-verbinden).
 2. **BMS suchen.** Ohne Auswahl probiert das Programm RN150 und PACE PC200 mit allen
-   Adressen durch. Andere BMS vorher unter „BMS-Typ“ wählen und auf der Webseite des
-   ESP32 („Einstellungen und Update“) die passende Baudrate einstellen.
+   Adressen durch. Andere BMS vorher unter „BMS-Typ“ wählen und unter „RS485-Anschluss des
+   ESP32“ die passende Baudrate einstellen. Ohne feste Verbindung steht sie auf der Webseite
+   des ESP32 („Einstellungen und Update“).
 3. **Balancer suchen**, übernehmen und dem passenden Akku zuordnen. Die Handy-App
    muss dabei geschlossen sein.
 4. Alles speichern.
@@ -237,6 +252,41 @@ speichert sie auf Wunsch als Textdatei. Die Seite ist aufgeteilt wie die Gobel-S
 (RfnBMS Tools 1.01.02), mit denselben Bezeichnungen und Einheiten. Was die Gobel-Software
 nicht zeigt, steht getrennt darunter. „(vermutet)“ heißt: aus Lage und Wert geschlossen,
 nicht belegt. Bytes mit unklarer Bedeutung zeigt es roh an.
+
+### ESP32 fest verbinden
+
+Ab Firmware 0.2.0. Das Programm sieht nach, was unter der IP-Adresse antwortet, und fragt:
+„Dauerhaft verbinden?“ Dann tauschen beide einen Schlüssel aus. Abtippen muss ihn niemand. Hat
+die Webseite des ESP32 ein eigenes Passwort, fragt das Programm danach.
+
+Danach gilt:
+
+- Die Webseite des ESP32 zeigt nur noch an. Einstellungen und Firmware-Update gehen dort nicht
+  mehr, und die Datenports nehmen nur noch dieses Go-Programm an.
+- WLAN, RS485-Pins, Baudrate und Firmware ändert man im Go-Programm unter „Einrichten“.
+- Bekommt der ESP32 eine neue IP-Adresse, meldet er sich selbst beim Go-Programm. Das geht auch
+  mit Docker, solange der Server seine Adresse behält. Ändert sich nur die Adresse des Servers,
+  lernt der ESP32 sie bei der nächsten Verbindung. Ändern sich beide, die neue Adresse des ESP32
+  eintragen und speichern. Der Schlüssel bleibt gültig.
+- **WLAN wechseln:** Der ESP32 probiert das neue WLAN erst aus. Erreichen sich beide darüber
+  nicht, nimmt er nach spätestens vier Minuten wieder das alte. Das neue WLAN muss dabei schon
+  laufen. Ist das alte weg, bevor der ESP32 umgestellt ist, muss man ihn am Gerät lösen.
+- **Firmware:** Das Programm sucht einmal am Tag auf GitHub nach neuer Firmware und zeigt sie
+  an. Das lässt sich abschalten. Eingespielt wird nur auf Knopfdruck. Kann sich das Go-Programm
+  danach nicht wieder anmelden, kehrt der ESP32 nach fünf Minuten zur alten Firmware zurück.
+
+Der Schlüssel steht in `data/config.json`. Wer den Ordner `data` sichert, sichert ihn mit.
+
+**Lösen** geht im Go-Programm oder am Gerät:
+
+- den Taster BOOT (IO0) **im Betrieb** 10 Sekunden halten und loslassen. Beim Einschalten
+  gedrückt, geht der Chip dagegen in den Programmiermodus.
+- ohne Taster: fünfmal hintereinander den Strom für etwa 4 Sekunden einschalten, dazwischen
+  einige Sekunden aus. Der Taster EN (Reset) wirkt wie Strom aus und an. Läuft der ESP32
+  länger als 10 Sekunden, beginnt das Zählen von vorn.
+
+Am Gerät gelöst, gilt auf der Webseite wieder das Standardpasswort `bmsgateway`. WLAN und Pins
+bleiben. Im Go-Programm danach auf „Neu verbinden“ drücken.
 
 ### Neustarts und SOC-Sprünge
 
@@ -371,7 +421,11 @@ docker compose run --rm bms-balancer -reset-password
 docker compose restart
 ```
 
-**ESP32** (Firmware ab 0.1.4): Ohne Schlüssel kann jeder im Heimnetz an der Oberfläche
+**ESP32:** Am einfachsten [fest verbinden](#esp32-fest-verbinden), dann ist der Schutz
+eingeschaltet. Der Schlüssel geht dabei nie durchs Netz, WLAN-Passwort und Befehle gehen
+verschlüsselt. Der Rest dieses Abschnitts gilt nur ohne feste Verbindung.
+
+Von Hand (Firmware ab 0.1.4): Ohne Schlüssel kann jeder im Heimnetz an der Oberfläche
 vorbei über die Ports 2485 und 2486 mit BMS und Balancern reden. So wird er
 eingerichtet:
 
@@ -452,11 +506,21 @@ und liegt nur im Arbeitsspeicher. Nach einem Neustart des Programms ist sie weg.
   Der Grund des letzten Neustarts steht als Klartext auf der Seite "Protokoll".
 - Das Gateway verbindet immer nur einen Neey, liest ihn und trennt wieder.
 - Nach 15 Minuten ohne WLAN startet es neu.
+- Hat der ESP32 keinen Strom mehr, merkt das Programm das auch am RS485 nach etwa 20 Sekunden
+  (ab 0.10.0, vorher bis zu 16 Minuten).
+
+Firmware ab 0.2.0:
+
+- Gibt es mehrere Access Points mit demselben WLAN-Namen, nimmt das Gateway den stärksten. Ist
+  der Empfang zwei Minuten lang schwächer als -72 dBm, sucht es und wechselt, wenn ein anderer
+  mindestens 10 dB stärker ist. Danach sucht es frühestens nach 15 Minuten wieder.
 
 Firmware ab 0.1.5:
 
 - Im Betrieb schreibt das Gateway nichts in den Flash, nur beim Speichern der Einstellungen
-  und beim Update. Gespeicherte Einstellungen liest es zur Kontrolle zurück.
+  und beim Update. Ab 0.2.0 kommen dazu: zwei kurze Einträge nach jedem Einschalten, die das
+  Lösen über den Strom möglich machen (in einem eigenen Bereich, getrennt von den
+  Einstellungen), und eine neue Adresse des Go-Programms. Gespeicherte Einstellungen liest es zur Kontrolle zurück.
 - Eine über die Webseite eingespielte Firmware läuft zuerst auf Probe. Stürzt sie ab oder
   findet sie das WLAN nicht, kommt beim nächsten Start die vorige zurück. Das klappt nur
   mit dem Bootloader des Gateways, also wenn es einmal per Kabel aufgespielt wurde. Nach dem Update den
@@ -475,7 +539,9 @@ Container selbst bauen: `docker build -t ghcr.io/svenpaush/bms-balancer-lac:late
 
 **Neue Version veröffentlichen:** die Nummer in `server/main.go` erhöhen und auf `main`
 bringen. GitHub testet dann, baut den Container und legt das Release samt Tag an
-(`.github/workflows/release.yml`). Änderungen ohne neue Nummer werden nur getestet.
+(`.github/workflows/release.yml`). Änderungen ohne neue Nummer werden nur getestet. Das Release
+enthält immer auch die ESP32-Firmware. Wurde an ihr etwas geändert, vorher `FW_VERSION` in
+`esp32-gateway/src/main.cpp` erhöhen, sonst bemerkt das Go-Programm das Update nicht.
 
 Ein neues BMS ist eine Datei in `server/internal/bms`, die `Driver` erfüllt, und
 ein Eintrag in `Drivers`. Quellen und Lizenzen: [LIZENZEN.md](LIZENZEN.md).
@@ -488,5 +554,10 @@ BMS-Balancer-LAC steht unter der [GNU General Public License, Version 3](LICENSE
 das Programm nutzen, ändern und weitergeben, auch gegen Geld. Wer es weitergibt, auch
 verändert, muss den Quellcode unter derselben Lizenz mitgeben. Es gibt keine Garantie, auch
 nicht für Schäden an Akkus oder Geräten.
+
+Für die ESP32-Firmware gilt zusätzlich eine [Erlaubnis](esp32-gateway/LICENSE-EXCEPTION.txt):
+Sie darf mit den Funk-Bibliotheken von Espressif weitergegeben werden, obwohl es deren
+Quellcode nicht gibt. Wer an der Firmware mitarbeitet, stellt seinen Beitrag unter dieselben
+Bedingungen.
 
 Übernommene Teile und ihre Lizenzen stehen in [LIZENZEN.md](LIZENZEN.md).
