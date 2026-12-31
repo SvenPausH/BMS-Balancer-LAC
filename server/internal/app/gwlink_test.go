@@ -206,7 +206,7 @@ func TestFirmwareUpdate(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"assets":[{"name":"SHA256SUMS","browser_download_url":"%[1]s/sums"},{"name":"esp32-firmware-0.3.10.bin","browser_download_url":"%[1]s/fw"},{"name":"esp32-gateway-0.3.10-komplett.bin"}]}`, srv.URL)
+		fmt.Fprintf(w, `{"tag_name":"v0.12.0","assets":[{"name":"SHA256SUMS","browser_download_url":"%[1]s/sums"},{"name":"esp32-firmware-0.3.10.bin","browser_download_url":"%[1]s/fw"},{"name":"esp32-gateway-0.3.10-komplett.bin"}]}`, srv.URL)
 	})
 	mux.HandleFunc("/sums", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, sums) })
 	mux.HandleFunc("/fw", func(w http.ResponseWriter, r *http.Request) { w.Write(file) })
@@ -230,6 +230,12 @@ func TestFirmwareUpdate(t *testing.T) {
 		t.Fatal(code)
 	}
 	waitFor(t, "Hinweis auf neue Firmware", func() bool { return a.Snapshot().Firmware.Newer })
+	for version, newer := range map[string]bool{"0.11.9": true, "0.12.0": false, "0.12.1": false} {
+		a.Version = version
+		if f := a.Snapshot().Firmware; f.Program != "0.12.0" || f.ProgramNewer != newer {
+			t.Error(version, f)
+		}
+	}
 	install := func() GatewayJob {
 		if code := call(t, h, "POST", "/api/gateway/firmware/install", "", nil); code != 200 {
 			t.Fatal(code)

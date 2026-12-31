@@ -275,8 +275,9 @@ Danach gilt:
 - **WLAN wechseln:** Der ESP32 probiert das neue WLAN erst aus. Erreichen sich beide darüber
   nicht, nimmt er nach spätestens vier Minuten wieder das alte. Das neue WLAN muss dabei schon
   laufen. Ist das alte weg, bevor der ESP32 umgestellt ist, muss man ihn am Gerät lösen.
-- **Firmware:** Das Programm sucht einmal am Tag auf GitHub nach neuer Firmware und zeigt sie
-  an. Das lässt sich abschalten. Eingespielt wird nur auf Knopfdruck. Kann sich das Go-Programm
+- **Firmware:** Das Programm sucht einmal am Tag auf GitHub nach neuer Firmware und nach einer
+  neuen Version von sich selbst und zeigt beides oben rechts und unter „Einrichten“ an. Das lässt
+  sich dort abschalten. Eingespielt wird nur auf Knopfdruck. Kann sich das Go-Programm
   danach nicht wieder anmelden, kehrt der ESP32 nach fünf Minuten zur alten Firmware zurück.
 
 Der Schlüssel steht in `data/config.json`. Wer den Ordner `data` sichert, sichert ihn mit.

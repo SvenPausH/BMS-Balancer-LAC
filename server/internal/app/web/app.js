@@ -793,13 +793,29 @@ function foundPart() {
   el('div', {className: 'row'}, el('button', {className: 'main', type: 'submit'}, 'Ja, dauerhaft verbinden'), Object.assign(plain, {type: 'button'})));
 }
 
-function firmwarePart(paired) {
-  const f = state.firmware, now = (state.gateway || {}).fw;
-  const running = state.gateway_job.running;
-  return [el('h3', {}, 'Firmware'),
-    el('p', {}, (now ? `Im ESP32 läuft ${now}. ` : '') + (f.newer ? `Neu verfügbar: ${f.latest}.` : f.error ? f.error + '.'
-      : f.latest ? `Auf GitHub gibt es ${f.latest}${f.latest === now ? ', also dieselbe' : ''}.` : f.checked ? 'Im neuesten Release liegt keine Firmware.' : '')),
-    check('Einmal am Tag auf GitHub nach neuer Firmware suchen', {on: !state.config.skip_firmware_check}, 'on', null, async (on) => {
+// Zeilen der Karte „Versionen“: Text und ob es etwas Neues gibt.
+function versionTexts() {
+  const f = state.firmware, fw = (state.gateway || {}).fw;
+  const latest = (v, newer) => newer ? `. Neu verfügbar: ${v}.` : v ? ', aktuell.' : '.';
+  return [[`Go-Programm: ${state.version}` + latest(f.program, f.program_newer), f.program_newer],
+    [fw ? `ESP32-Firmware: ${fw}` + latest(f.latest, f.newer) : 'ESP32-Firmware: nicht bekannt, der ESP32 ist nicht verbunden.', fw && f.newer],
+    [f.error ? `Suche auf GitHub: ${f.error}.` : f.checked ? `Auf GitHub nachgesehen ${age(f.checked)}.` : 'Noch nicht auf GitHub nachgesehen.', false]];
+}
+
+function versionStatus() {
+  if (!$('versions')) return;
+  $('versions').replaceChildren(...versionTexts().map(([text, newer], i) =>
+    el('p', {className: i === 2 ? 'muted' : ''}, newer ? el('strong', {}, text) : text)));
+  $('program-update').hidden = !state.firmware.program_newer;
+}
+
+function versionPart() {
+  return el('section', {className: 'card'}, el('h2', {}, 'Versionen und Updates'),
+    el('div', {id: 'versions'}),
+    el('p', {id: 'program-update', className: 'muted', hidden: true}, 'Das Go-Programm aktualisierst du dort, wo es läuft: bei Docker mit ',
+      el('code', {}, 'docker compose pull'), ' und ', el('code', {}, 'docker compose up -d'), ', Watchtower macht das von selbst. ',
+      el('a', {href: 'https://github.com/SvenPausH/BMS-Balancer-LAC/releases/latest', target: '_blank', rel: 'noopener'}, 'Was ist neu?')),
+    check('Einmal am Tag auf GitHub nach neuen Versionen suchen', {on: !state.config.skip_firmware_check}, 'on', null, async (on) => {
       try {
         await api('PUT', 'config', {...state.config, skip_firmware_check: !on});
         if (draft) draft.skip_firmware_check = !on;
@@ -808,9 +824,19 @@ function firmwarePart(paired) {
         notice('Fehler: ' + e.message);
       }
     }),
+    el('div', {className: 'row'}, el('button', {onclick: (e) => espAction(e.target, 'GitHub wird gefragt …', async () => {
+      await api('POST', 'gateway/firmware/check');
+    })}, 'Jetzt suchen')));
+}
+
+function firmwarePart(paired) {
+  const f = state.firmware, now = (state.gateway || {}).fw;
+  const running = state.gateway_job.running;
+  return [el('h3', {}, 'Firmware'),
+    el('p', {}, (now ? `Im ESP32 läuft ${now}. ` : '') + (f.newer ? `Neu verfügbar: ${f.latest}.` : f.error ? f.error + '.'
+      : f.latest ? `Auf GitHub gibt es ${f.latest}${f.latest === now ? ', also dieselbe' : ''}.` : f.checked ? 'Im neuesten Release liegt keine Firmware.' : '')),
     el('div', {className: 'row'},
       paired && f.newer ? el('button', {className: 'main', disabled: running, onclick: (e) => espAction(e.target, '', async () => { await api('POST', 'gateway/firmware/install'); })}, `Firmware ${f.latest} einspielen`) : null,
-      el('button', {onclick: (e) => espAction(e.target, 'GitHub wird gefragt …', async () => { await api('POST', 'gateway/firmware/check'); })}, 'Jetzt suchen'),
       paired ? el('label', {}, 'oder Datei von Hand', el('input', {type: 'file', accept: '.bin', disabled: running, onchange: (e) => {
         const file = e.target.files[0];
         if (file) espAction(e.target, 'Datei wird gelesen …', async () => { await api('POST', 'gateway/firmware/upload', file); });
@@ -963,7 +989,7 @@ function viewSetup() {
       field('RS485-Wartezeit (ms)', draft, 'rs485_timeout', {type: 'number', min: 100, max: 10000})),
     el('div', {className: 'row'},
       el('button', {className: 'main', onclick: (e) => action(e.target, 'Wird gespeichert …', saveDraft)}, 'Alles speichern')));
-  return [el('div', {className: 'setup'}, gateway, bmsPart, neeyPart, timing, influxPart(), mqttPart(), accessPart())];
+  return [el('div', {className: 'setup'}, versionPart(), gateway, bmsPart, neeyPart, timing, influxPart(), mqttPart(), accessPart())];
 }
 
 // ------------------------------------------------------------------- Protokoll
@@ -1043,7 +1069,7 @@ const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#neey': vie
 function render(force) {
   if (loginNeeded) {
     if (force) {
-      $('gateway').textContent = $('footer').textContent = '';
+      $('program').textContent = $('gateway').textContent = $('footer').textContent = '';
       $('main').replaceChildren(...viewLogin('Zum Ansehen ist ein Passwort nötig.'));
     }
     return;
@@ -1053,7 +1079,9 @@ function render(force) {
   const page = views[location.hash] ? location.hash : '#akkus';
   document.querySelectorAll('nav a').forEach((a) =>
     a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  $('gateway').textContent = (state.demo ? 'Demo mit simulierten Geräten · ' : '') + gatewayText();
+  $('program').textContent = (state.demo ? 'Demo mit simulierten Geräten · ' : '') + `Go-Programm ${state.version}`
+    + (state.firmware.program_newer ? `, neue Version ${state.firmware.program} verfügbar` : '') + ' ·';
+  $('gateway').textContent = gatewayText();
   $('gateway').className = state.gateway_error ? 'bad' : '';
   $('footer').textContent = `Version ${state.version}. BMS und Neey-Balancer verändert das Programm nur, wenn du es ausdrücklich bestätigst.`;
   if (state.busy && running) notice(state.busy + ' …');
@@ -1076,6 +1104,7 @@ function render(force) {
     }
   }
   render.job = job.running;
+  versionStatus();
   freeStatus();
   if ($('sniff-status')) [$('sniff-status').textContent, $('sniff-status').className] = sniffText(state.sniff);
   for (const id of ['influx', 'mqtt']) {

@@ -315,6 +315,7 @@ func (a *App) snapshot() State {
 		GatewayJob: a.gwJob, Firmware: a.firmware, NeeyFree: int(math.Ceil(a.freeLeft().Seconds())),
 	}
 	s.Firmware.Newer = newerVersion(s.Firmware.Latest, a.gwInfo["fw"])
+	s.Firmware.ProgramNewer = newerVersion(s.Firmware.Program, a.Version)
 	for k, v := range a.bmsErrors {
 		s.BMSErrors[k] = v
 	}
