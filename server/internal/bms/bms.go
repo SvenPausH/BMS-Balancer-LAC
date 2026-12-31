@@ -89,7 +89,7 @@ type Driver interface {
 }
 
 // Drivers sind alle bekannten Protokolle.
-var Drivers = []Driver{RN{}, PACE{}, JBD{}, JK{}, JKInverter{}, Seplos{}, SeplosV3{}, Daly{}, Sylcin{}, Pylontech{}}
+var Drivers = []Driver{RN{}, PACE{}, JBD{}, JK{}, JKInverter{}, Seplos{}, SeplosV3{}, Daly{}, Sylcin{}, Pylontech{}, PylontechConsole{}}
 
 // AutoDrivers probiert die Suche der Reihe nach durch, wenn kein BMS ausgewaehlt
 // ist. Die anderen brauchen meist eine andere Baudrate und kosten nur Zeit.

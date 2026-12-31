@@ -44,7 +44,8 @@ werden an echter Hardware gelesen.
 | Seplos V3 | 19200 | 0 bis 15 | ungetestet |
 | DALY | 9600 | nur das erste BMS | ungetestet |
 | Sylcin | 9600 | 1 bis 15 | ungetestet |
-| Pylontech (US2000, US3000, US5000) | 115200 oder 9600 | 1 bis 13, weitere Gruppen je 16 höher | ungetestet |
+| Pylontech über Console (US5000 und andere) | 115200 | alle gemeinsam über den Hauptakku | ungetestet |
+| Pylontech über RS485 (US2000, US3000, US5000) | 115200 oder 9600 | 1 bis 13, weitere Gruppen je 16 höher | ungetestet |
 
 „Ungetestet“ heißt: Das Programm rechnet Mitschnitte oder Beispiele aus den
 Beschreibungen richtig um, lief aber noch an keinem echten BMS dieses Typs. Für DALY
@@ -54,12 +55,42 @@ offene Punkte: Bei JK deuten zwei Quellen einige Warnungen verschieden, dann ste
 beide Bedeutungen da. Bei Seplos V3 ab 300 A könnte der Strom um den Faktor 10 zu
 klein angezeigt werden. Alle Treiber senden nur Lesebefehle.
 
-**Pylontech:** Der ESP32 gehört an den Anschluss „RS485“ des Hauptakkus, nicht an „Console“
-(das ist RS232). Steht am Hauptakku der erste kleine Schalter (DIP 1) unten, gelten 115200
-Baud, oben 9600. Fragt schon ein Wechselrichter die Akkus über RS485 ab, darf der ESP32
-nicht gleichzeitig fragen. Mit einem Wechselrichter an CAN gibt es diesen Konflikt nicht. Den Ladestand
-sendet das BMS nicht, das Programm rechnet ihn aus Rest- und Gesamtkapazität aus.
-Hochvolt-Akkus von Pylontech werden nicht unterstützt.
+### Pylontech anschließen
+
+Es gibt zwei Wege. Beide werden nur am Hauptakku angeschlossen und liefern die Werte aller
+Akkus. Hauptakku ist der, dessen „Link Port 0“ frei ist. Hochvolt-Akkus von Pylontech
+werden nicht unterstützt.
+
+**Über „Console“ (Empfehlung):** Der Anschluss ist für die Wartung gedacht. CAN und RS485
+bleiben für den Wechselrichter frei. Die Console ist RS232, der RS485-Wandler passt hier
+also nicht. Nötig ist ein RS232-Wandler für 3,3 V mit dem Chip MAX3232. Die Firmware des
+ESP32 bleibt gleich, der Anschluss heißt dort weiterhin RS485. **Den ESP32 nie direkt
+anschließen**, RS232 hat für ihn viel zu hohe Spannungen.
+
+| Console, RJ45-Buchse | RS232-Seite des Wandlers |
+|---|---|
+| Pin 3 (Akku sendet) | Empfangseingang, oft RXD oder R1IN |
+| Pin 6 (Akku empfängt) | Sendeausgang, oft TXD oder T1OUT |
+| Pin 8 | GND |
+| alle anderen | frei lassen (Pin 4 und 5 wecken den Akku) |
+
+Die andere Seite des Wandlers kommt an den ESP32: VCC an 3,3 V, GND an GND, der Ausgang
+des Wandlers an den RX-Pin und sein Eingang an den TX-Pin. Die Belegung gilt für US5000,
+US2000C und US3000C. Ältere US2000 und US2000B haben eine kleinere RJ11-Buchse: Pin 3
+sendet, Pin 2 empfängt, Pin 4 ist GND. Quellen:
+[Handbuch des US5000](https://www.solar4rvs.com.au/assets/brochures/PYL-US5000B.pdf) und
+[ESPHome](https://esphome.io/components/pylontech.html). Diese Module sind nicht
+galvanisch getrennt, der ESP32 bekommt deshalb am besten ein eigenes USB-Netzteil.
+
+An der Console darf nichts anderes gleichzeitig hängen. Das Programm sendet dort nur die
+Anzeigebefehle `pwr`, `bat` und `stat`, alle anderen sind im Code gesperrt. Was das BMS als
+Störung meldet, steht in seinen eigenen Worten da, zum Beispiel „Spannung: OV“.
+
+**Über „RS485“:** Hier passt der übliche RS485-Wandler: Pin 7 ist A, Pin 8 ist B. Steht am
+Hauptakku der erste kleine Schalter (DIP 1) unten, gelten 115200 Baud, oben 9600. Fragt schon
+ein Wechselrichter die Akkus über RS485 ab, darf der ESP32 nicht gleichzeitig fragen. Mit
+einem Wechselrichter an CAN gibt es diesen Konflikt nicht. Den Ladestand sendet das BMS auf
+diesem Weg nicht, das Programm rechnet ihn aus Rest- und Gesamtkapazität aus.
 
 ## Erst einmal ohne Hardware ansehen
 

@@ -18,6 +18,11 @@ func Redact(b []byte) string {
 	}
 	keep := redactRN(b, cover)
 	redactJK(b, cover)
+	for _, at := range pylonWords.FindAllIndex(b, -1) {
+		for i := at[0]; i < at[1]; i++ {
+			keep[i] = true
+		}
+	}
 	hideText(b, 1, keep, cover)
 	// PACE und Seplos senden Hexzahlen als Text; darin ebenso suchen.
 	for at := 0; ; {

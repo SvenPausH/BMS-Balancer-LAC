@@ -15,7 +15,9 @@ Verwendung in einem Programm unter GPL v3, solange ihre Hinweise erhalten bleibe
   tobias, `JkInverterBms.cpp` und `SeplosBmsV3.cpp` auch 2024 tobias, `SylcinBms.cpp`
   auch Copyright (c) 2023 nsc2001. Ebenso `Pylontech.cpp` (`pylontech.go`, Copyright (c)
   2022 tobias), ergänzt nach der Protokollbeschreibung von Pylontech (RS485, V3.3), aus der
-  auch die Beispieldaten im Test stammen. Die Beispieldaten für Sylcin in
+  auch die Beispieldaten im Test stammen. Die Textausgabe der
+  Console (`pylonconsole.go`) ist selbst geschrieben, nach veröffentlichten Ausgaben echter
+  Akkus und der Anleitung der ESPHome-Komponente `pylontech`, ohne deren Code. Die Beispieldaten für Sylcin in
   `server/internal/bms/drivers_test.go` stammen aus `SylcinBms.cpp`.
 - **Gobel-Power-RN-BMS-RS485-ModBus** (github.com/fancyui, Apache-2.0): Beschreibung
   und Beispieldaten des RN-Protokolls. Text: `lizenzen/Apache-2.0.txt`.

@@ -1097,6 +1097,7 @@ function viewSetup() {
       state.drivers.map((d) => el('option', {value: d.id, selected: d.id === searchFor}, d.name + (d.tested ? '' : ' (ungetestet)')))))),
     el('p', {className: 'muted'}, `Der ESP32 muss dafür auf ${(wanted || auto[0]).baud} Baud stehen (${state.config.gateway_paired ? 'oben unter „RS485-Anschluss des ESP32“' : 'Webseite des ESP32, „Einstellungen und Update“'}).`,
       wanted && wanted.id === 'pylontech' ? ' Steht am Hauptakku der erste kleine Schalter (DIP 1) oben, sind es 9600 Baud. Angeschlossen wird an „RS485“, nicht an „Console“.' : '',
+      wanted && wanted.id === 'pylontech-console' ? ' „Console“ ist RS232: Statt des RS485-Wandlers gehört ein RS232-Wandler (MAX3232) an den ESP32. Angeschlossen wird am Hauptakku. Die Belegung steht in der Anleitung.' : '',
       wanted && !wanted.tested ? ' Dieses Protokoll ist nur mit Beispieldaten geprüft, noch nicht an einem echten BMS. Es liest nur und verstellt nichts.' : ''),
     el('div', {className: 'row'}, el('button', {className: 'main', disabled: !state.config.gateway, onclick: (e) =>
       action(e.target, 'BMS wird gesucht. Das kann eine Minute dauern.', async () => {

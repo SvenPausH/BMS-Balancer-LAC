@@ -15,7 +15,7 @@ import (
 type Pylontech struct{}
 
 func (Pylontech) ID() string                                       { return "pylontech" }
-func (Pylontech) Name() string                                     { return "Pylontech (US2000, US3000, US5000)" }
+func (Pylontech) Name() string                                     { return "Pylontech über RS485 (US2000, US3000, US5000)" }
 func (Pylontech) Baud() int                                        { return 115200 } // Schalter 1 oben: 9600
 func (Pylontech) Tested() bool                                     { return false }
 func (Pylontech) ReadSettings(context.Context, Bus, int) []Setting { return nil }
