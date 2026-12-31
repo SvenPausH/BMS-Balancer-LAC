@@ -21,7 +21,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.14.0"
+var version = "0.15.0"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")

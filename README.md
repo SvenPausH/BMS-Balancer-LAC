@@ -44,6 +44,7 @@ werden an echter Hardware gelesen.
 | Seplos V3 | 19200 | 0 bis 15 | ungetestet |
 | DALY | 9600 | nur das erste BMS | ungetestet |
 | Sylcin | 9600 | 1 bis 15 | ungetestet |
+| Pylontech (US2000, US3000, US5000) | 115200 oder 9600 | 1 bis 13, weitere Gruppen je 16 höher | ungetestet |
 
 „Ungetestet“ heißt: Das Programm rechnet Mitschnitte oder Beispiele aus den
 Beschreibungen richtig um, lief aber noch an keinem echten BMS dieses Typs. Für DALY
@@ -52,6 +53,13 @@ nachgebaut. Vergleiche die Werte deshalb zuerst mit der App des Herstellers. Bek
 offene Punkte: Bei JK deuten zwei Quellen einige Warnungen verschieden, dann stehen
 beide Bedeutungen da. Bei Seplos V3 ab 300 A könnte der Strom um den Faktor 10 zu
 klein angezeigt werden. Alle Treiber senden nur Lesebefehle.
+
+**Pylontech:** Der ESP32 gehört an den Anschluss „RS485“ des Hauptakkus, nicht an „Console“
+(das ist RS232). Steht am Hauptakku der erste kleine Schalter (DIP 1) unten, gelten 115200
+Baud, oben 9600. Fragt schon ein Wechselrichter die Akkus über RS485 ab, darf der ESP32
+nicht gleichzeitig fragen. Mit einem Wechselrichter an CAN gibt es diesen Konflikt nicht. Den Ladestand
+sendet das BMS nicht, das Programm rechnet ihn aus Rest- und Gesamtkapazität aus.
+Hochvolt-Akkus von Pylontech werden nicht unterstützt.
 
 ## Erst einmal ohne Hardware ansehen
 

@@ -13,7 +13,9 @@ Verwendung in einem Programm unter GPL v3, solange ihre Hinweise erhalten bleibe
   `JkInverterBms.cpp` (`jk.go`), `SeplosBms.cpp` und `SylcinBms.cpp` (`seplos.go`),
   `SeplosBmsV3.cpp` (`seplosv3.go`), `DalyBms.cpp` (`daly.go`), alle Copyright (c) 2022
   tobias, `JkInverterBms.cpp` und `SeplosBmsV3.cpp` auch 2024 tobias, `SylcinBms.cpp`
-  auch Copyright (c) 2023 nsc2001. Die Beispieldaten für Sylcin in
+  auch Copyright (c) 2023 nsc2001. Ebenso `Pylontech.cpp` (`pylontech.go`, Copyright (c)
+  2022 tobias), ergänzt nach der Protokollbeschreibung von Pylontech (RS485, V3.3), aus der
+  auch die Beispieldaten im Test stammen. Die Beispieldaten für Sylcin in
   `server/internal/bms/drivers_test.go` stammen aus `SylcinBms.cpp`.
 - **Gobel-Power-RN-BMS-RS485-ModBus** (github.com/fancyui, Apache-2.0): Beschreibung
   und Beispieldaten des RN-Protokolls. Text: `lizenzen/Apache-2.0.txt`.

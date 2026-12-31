@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,49 @@ func TestChosenDriver(t *testing.T) {
 	s := a.Snapshot()
 	if s.Packs[0].Voltage != 15.6 || len(s.Packs[0].Cells) != 4 || len(s.Drivers) != len(bms.Drivers) || !s.Drivers[0].Tested || s.Drivers[2].Tested {
 		t.Errorf("%+v", s)
+	}
+}
+
+// Pylontech: vom Bus bis zur Anmeldung in Home Assistant.
+func TestPylontechToHomeAssistant(t *testing.T) {
+	hexOf := func(s string) string { return hex.EncodeToString([]byte(s)) }
+	port := startBMS(t, map[string]string{
+		hexOf("~20024642E00202FD33\r"): hexOf("~20024600F07A11020F0D450D440D450D440D450D440D3E0D450D4A0D4A0D4B0D4A0D4A0D4A0D4A050BC30BC30BC30BCD0BCD0000C725FFFF04FFFF000200CA58012110E27A\r"),
+		hexOf("~20024644E00202FD31\r"): hexOf("~20024600C04000020F0000000000000000000000000000000500000000000000000006000000F178\r"),
+	})
+	a, err := New(filepath.Join(t.TempDir(), "config.json"), port, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a.Handler()
+	if code := call(t, h, "PUT", "/api/config", `{"gateway":"127.0.0.1","rs485_timeout":100,"bms_seconds":1}`, nil); code != 200 {
+		t.Fatal(code)
+	}
+	var f Found
+	if code := call(t, h, "POST", "/api/find-bms?driver=pylontech", "", &f); code != 200 || !slices.Equal(f.Addresses, []int{2}) {
+		t.Fatal(code, f)
+	}
+	if code := call(t, h, "PUT", "/api/config", `{"gateway":"127.0.0.1","rs485_timeout":100,"bms_seconds":1,"driver":"pylontech","addresses":[2]}`, nil); code != 200 {
+		t.Fatal(code)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "Messwerte", func() bool { return len(a.Snapshot().Packs) == 1 })
+	s := a.Snapshot()
+	s.Config.MQTT = MQTTConfig{Enabled: true, HomeAssistant: true, Topic: "bms"}
+	m := haDevices{}.messages(s)
+	if len(m) != 1 || m[0].Topic != "homeassistant/device/bms_pack_2/config" {
+		t.Fatalf("%+v", m)
+	}
+	for _, want := range []string{`"Pylontech (US2000, US3000, US5000)"`, `"cell_15"`, `"temp_bms"`, `"temp_zellen_4"`, `"soc"`, `"full_ah"`, `"discharge_mos"`} {
+		if !strings.Contains(string(m[0].Payload), want) {
+			t.Errorf("%s fehlt in Home Assistant", want)
+		}
+	}
+	if s.Packs[0].SOC != 70 || s.Packs[0].Full != 74 {
+		t.Errorf("%+v", s.Packs[0])
 	}
 }
 
