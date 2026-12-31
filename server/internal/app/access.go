@@ -289,8 +289,8 @@ func needs(r *http.Request) int {
 
 		path == "/api/access" && r.Method == http.MethodGet:
 		return levelNone
-	case r.Method == http.MethodGet, r.Method == http.MethodHead, strings.HasPrefix(path, "/api/settings/"):
-		return levelView // BMS-Einstellungen werden nur gelesen
+	case r.Method == http.MethodGet, r.Method == http.MethodHead, strings.HasPrefix(path, "/api/settings/"), strings.HasPrefix(path, "/api/history/"):
+		return levelView // BMS-Einstellungen und Verlauf werden nur gelesen
 	}
 	return levelConfig
 }

@@ -63,6 +63,7 @@ type State struct {
 	MQTT        OutputState       `json:"mqtt"`
 	GatewayJob  GatewayJob        `json:"gateway_job"`
 	Firmware    FirmwareState     `json:"firmware"`
+	History     HistoryState      `json:"history"`
 	NeeyFree    int               `json:"neey_free"` // so viele Sekunden ist Bluetooth noch freigegeben
 }
 
@@ -73,12 +74,15 @@ type DriverInfo struct {
 	Baud   int    `json:"baud"`
 	Tested bool   `json:"tested"`
 	Auto   bool   `json:"auto"` // wird ohne Auswahl mit gesucht
+
+	History bool `json:"history"` // Verlauf im BMS lesbar
 }
 
 var driverInfos = func() []DriverInfo {
 	var out []DriverInfo
 	for _, d := range bms.Drivers {
-		out = append(out, DriverInfo{d.ID(), d.Name(), d.Baud(), d.Tested(), slices.Contains(bms.AutoDrivers, d)})
+		_, history := d.(bms.HistoryReader)
+		out = append(out, DriverInfo{d.ID(), d.Name(), d.Baud(), d.Tested(), slices.Contains(bms.AutoDrivers, d), history})
 	}
 	return out
 }()
@@ -117,6 +121,10 @@ type App struct {
 	helloTested time.Time           // letzter Auftrag, die Selbstmeldung zu pruefen
 	linkLost    map[string]linkLoss // zuletzt gemeldete Abrisse je Balancer
 	neeyFree    time.Time           // bis dahin gehoert Bluetooth der Handy-App
+
+	history     HistoryState
+	histories   map[int]History // zuletzt gelesener Verlauf je Adresse
+	historyStop context.CancelFunc
 
 	influxState OutputState
 	mqttState   OutputState
@@ -196,6 +204,7 @@ func (a *App) apply(cfg Config) {
 	}
 	a.cfg = cfg
 	a.packs = map[int]PackState{}
+	a.histories = map[int]History{}
 	a.bmsErrors = map[string]string{}
 	a.watches = map[int]*packWatch{}
 	old := a.balancers
@@ -314,6 +323,7 @@ func (a *App) snapshot() State {
 		Packs: []PackState{}, Events: append([]BMSEvent{}, a.events...), BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
 		GatewayJob: a.gwJob, Firmware: a.firmware, NeeyFree: int(math.Ceil(a.freeLeft().Seconds())),
 	}
+	s.History = a.history
 	s.Firmware.Newer = newerVersion(s.Firmware.Latest, a.gwInfo["fw"])
 	s.Firmware.ProgramNewer = newerVersion(s.Firmware.Program, a.Version)
 	for k, v := range a.bmsErrors {
@@ -360,7 +370,7 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 	a.busMu.Lock()
 	defer a.busMu.Unlock()
 	a.mu.Lock()
-	cfg, bus, paused, gen, noPins := a.cfg, a.rs485, a.paused, a.generation, a.noPins()
+	cfg, bus, paused, gen, noPins, history := a.cfg, a.rs485, a.paused, a.generation, a.noPins(), a.history.Running
 	if noPins {
 		clear(a.bmsErrors)
 	}
@@ -383,6 +393,9 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 		a.nextSummary = now.Add(time.Minute)
 	}
 	if gen == a.pollGen && time.Now().Before(a.nextPoll) {
+		if history {
+			return 20 * time.Millisecond // bis zur naechsten Abfrage gehoert der Bus dem Verlauf
+		}
 		bus.Listen(ctx, 250*time.Millisecond, func(b []byte) {
 			a.debug.add("RS485 mitgelesen | empfangen % X", b)
 			a.overhear(b)
@@ -595,22 +608,27 @@ func (a *App) noPins() bool { return a.gwInfo["rs485"] == "0" }
 
 var errBusy = errors.New("es läuft bereits ein Vorgang")
 
+// ready prueft, ob ein Vorgang am RS485 beginnen darf. Der Aufrufer haelt a.mu.
+func (a *App) ready() error {
+	switch {
+	case a.busy != "":
+		return errBusy
+	case a.paused:
+		return errors.New("die RS485-Abfrage ist pausiert, bitte zuerst fortsetzen")
+	case a.cfg.Gateway == "":
+		return errors.New("bitte zuerst die Adresse des Gateways speichern")
+	case a.noPins():
+		return errNoPins
+	}
+	return nil
+}
+
 // exclusive haelt die regelmaessige BMS-Abfrage an, solange work laeuft.
 func (a *App) exclusive(what string, work func(cfg Config, bus *gateway.RS485) error) error {
 	a.mu.Lock()
-	switch {
-	case a.busy != "":
+	if err := a.ready(); err != nil {
 		a.mu.Unlock()
-		return errBusy
-	case a.paused:
-		a.mu.Unlock()
-		return errors.New("die RS485-Abfrage ist pausiert, bitte zuerst fortsetzen")
-	case a.cfg.Gateway == "":
-		a.mu.Unlock()
-		return errors.New("bitte zuerst die Adresse des Gateways speichern")
-	case a.noPins():
-		a.mu.Unlock()
-		return errNoPins
+		return err
 	}
 	a.busy = what
 	a.mu.Unlock()

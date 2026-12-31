@@ -82,6 +82,7 @@ func (a *App) Handler() http.Handler {
 		a.describeBMS(address, v)
 		reply(w, v, err)
 	})
+	a.historyRoutes(mux)
 	a.neeyRoutes(mux)
 	a.neeyLinkRoutes(mux)
 	a.bmsRoutes(mux)

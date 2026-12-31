@@ -204,6 +204,9 @@ func (g *Gateway) serveRS485(c net.Conn) {
 			}
 		} else {
 			info, rtn = g.answer(int(addr), cid2, cid3)
+			if cid2 == 0xB8 {
+				info, rtn = g.historyAnswer(int(addr), cid3, rest[:n])
+			}
 		}
 		resp := rnResponse(addr, rtn, info)
 		c.Write(resp[:len(resp)/2])
@@ -298,13 +301,61 @@ func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 	case cid2 == 0xC2 && cid3 == 9:
 		now := time.Now().Add(g.clockError(addr))
 		info = append(info, byte(now.Second()), byte(now.Minute()), byte(now.Hour()), byte(now.Day()), byte(now.Month()), byte(now.Year()-2000))
-	case cid2 == 0xA0 || cid2 == 0xA1 || cid2 == 0xA3 || cid2 == 0xC0 || cid2 == 0xC2 || cid2 == 0xC8 || cid2 == 0xD0 || cid2 == 0xE0:
+	case cid2 == 0xA0 || cid2 == 0xA1 || cid2 == 0xA3 || cid2 == 0xC0 || cid2 == 0xC2 || cid2 == 0xB8 || cid2 == 0xC8 || cid2 == 0xD0 || cid2 == 0xE0:
 		return nil, 0x04
 	default:
 		g.Writes.Add(1)
 		return nil, 0x04
 	}
 	return append(info, 0, 0, 0, 0), 0
+}
+
+// HistorySize ist die Zahl der Eintraege im simulierten Verlauf.
+const HistorySize = 60
+
+// historyAnswer liefert die Anzahl der Eintraege (B8/01) oder einen Eintrag (B8/02).
+func (g *Gateway) historyAnswer(addr int, cid3 byte, req []byte) (info []byte, rtn byte) {
+	be := binary.BigEndian
+	info = []byte{0xB8, cid3, 0xC5, 0x5C}
+	if cid3 == 1 && len(req) == 4 {
+		return append(be.AppendUint16(info, HistorySize), 0, 0, 0, 0), 0
+	}
+	if cid3 != 2 || len(req) != 10 || be.Uint32(req[6:]) != 0xC5000001 {
+		return nil, 0x05
+	}
+	i := int(be.Uint16(req[4:]))
+	if i < 1 || i > HistorySize {
+		return nil, 0x06
+	}
+	t := g.started.Add(-time.Duration(i) * 47 * time.Minute)
+	info = append(info, byte(addr))
+	info = be.AppendUint32(info, uint32(t.Second()<<26|t.Minute()<<20|t.Hour()<<15|t.Day()<<10|int(t.Month())<<6|(t.Year()-2000)))
+	info = be.AppendUint16(info, uint16(int16(-1250+40*i)))
+	info = be.AppendUint32(info, uint32(53100-10*i))
+	info = be.AppendUint16(info, uint16(17800-900*addr+30*i))
+	info = be.AppendUint16(info, 28100)
+	info = be.AppendUint16(info, uint16(3325-i/10))
+	info = be.AppendUint16(info, uint16(3310-i/10))
+	alarm, protect := make([]byte, 4), make([]byte, 4)
+	if i%20 == 3 {
+		alarm[0] = 1 // Zelle Ueberspannung
+	}
+	if i%20 == 2 {
+		alarm[0], protect[0] = 1, 1
+	}
+	info = append(append(info, alarm...), protect...)
+	info = append(info, make([]byte, 6)...)
+	info = append(info, 16)
+	for c := 0; c < 16; c++ {
+		info = be.AppendUint16(info, uint16(3310-i/10+c))
+	}
+	for _, temps := range [][]uint16{{212, 213, 214, 215}, {241}, {225}} {
+		info = append(info, byte(len(temps)))
+		for _, v := range temps {
+			info = be.AppendUint16(info, 2731+v)
+		}
+	}
+	return append(info, make([]byte, 44)...), 0
 }
 
 func rnResponse(addr, rtn byte, info []byte) []byte {

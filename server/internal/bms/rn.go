@@ -30,8 +30,8 @@ func (RN) Addresses() []int {
 	return append(a, 0xFF)
 }
 
-// rnReadCommands sind die einzigen Befehle, die rnRequest baut. Schreiben geht
-// nur mit rnWriteRequest.
+// rnReadCommands sind die einzigen Befehle, die rnRequest baut. Den Verlauf
+// liest rnHistoryRequest, Schreiben geht nur mit rnWriteRequest.
 var rnReadCommands = map[byte]bool{
 	0xA0: true, 0xA1: true, 0xA3: true, 0xB0: true, 0xB1: true,
 	0xC0: true, 0xC2: true, 0xC8: true, 0xD0: true, 0xE0: true,
@@ -59,11 +59,15 @@ func rnRequest(address int, cid2, cid3 byte) ([]byte, error) {
 	if cid3 != 0 {
 		info = []byte{cid2, cid3, 0xC5, 0x5C}
 	}
+	return rnFrame(address, cid2, info), nil
+}
+
+func rnFrame(address int, cid2 byte, info []byte) []byte {
 	l := rnLength(len(info))
 	f := []byte{0x37, 0x45, 0x11, byte(address), 0x46, cid2, byte(l >> 8), byte(l)}
 	f = append(f, info...)
 	sum := rnChecksum(f[2:])
-	return append(f, byte(sum>>8), byte(sum), 0x0D), nil
+	return append(f, byte(sum>>8), byte(sum), 0x0D)
 }
 
 // rnExtract sucht im Puffer eine vollstaendige Antwort mit gueltiger Pruefsumme.
@@ -148,6 +152,9 @@ func rnMatches(f []byte, address int, cid2, cid3 byte) bool {
 	if len(info) < 2 || info[0] != cid2 || info[1] != cid3 {
 		return false
 	}
+	if cid2 == rnHistory && address != 0 && int(f[3]) != address {
+		return false
+	}
 	// Messwerte und Warnungen nennen den Akku: 0 und 0xFF stehen fuer mehrere.
 	if (cid2 == 0xB0 || cid2 == 0xB1) && address != 0 && address != 0xFF && len(info) > 5 {
 		return int(info[5]) == address
@@ -175,6 +182,10 @@ func rnQueryFrame(ctx context.Context, bus Bus, address int, cid2, cid3 byte) ([
 	if err != nil {
 		return nil, err
 	}
+	return rnAsk(ctx, bus, req, address, cid2, cid3)
+}
+
+func rnAsk(ctx context.Context, bus Bus, req []byte, address int, cid2, cid3 byte) ([]byte, error) {
 	for try := 1; ; try++ {
 		resp, err := bus.Query(ctx, req, func(buf []byte) []byte { return rnAnswer(buf, address, cid2, cid3) })
 		if err != nil {
