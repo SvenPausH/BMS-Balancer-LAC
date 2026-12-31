@@ -35,7 +35,7 @@
 
 #include "pairing.h"
 
-#define FW_VERSION "0.3.1"
+#define FW_VERSION "0.3.2"
 // Daran erkennt das Go-Programm eine passende Datei und ihre Version.
 static const char FW_MARKER[] = "BMS-GATEWAY-FIRMWARE=" FW_VERSION;
 static const uint16_t PORT_RS485 = 2485;
@@ -300,6 +300,32 @@ static WiFiServer rs485Server(PORT_RS485, 2);
 static WiFiClient rs485Client;
 static uint64_t rs485Tx = 0, rs485Rx = 0;
 
+// Empfangenes sammelt sich hier kurz. Einzeln verschickt waere eine Antwort bei
+// 9600 Baud auf rund 20 Funkpakete verteilt, und schon ein verlorenes haelt den
+// Rest ueber eine Sekunde lang auf. Laenger als RS485_HOLD_MS darf nichts liegen
+// bleiben: Das Go-Programm haelt 40 ms Ruhe fuer eine Sendepause am Bus.
+static const uint32_t RS485_HOLD_MS = 25;
+static uint8_t rs485Buf[256];
+static size_t rs485Have = 0;
+static uint32_t rs485First = 0, rs485Last = 0;
+
+static void rs485Forward() {
+  int n = cfg.hasPins() ? rs485.available() : 0;
+  if (n > 0) {
+    n = rs485.readBytes(rs485Buf + rs485Have, min(n, (int)(sizeof(rs485Buf) - rs485Have)));
+    rs485Rx += n;
+    rs485Last = millis();
+    if (!rs485Have) rs485First = rs485Last;
+    rs485Have += n;
+  }
+  if (!rs485Have) return;
+  // Zwei Zeichen lang nichts Neues: Die Nachricht ist wohl zu Ende.
+  const uint32_t quiet = 2 + 20000 / cfg.baud, now = millis();
+  if (rs485Have < sizeof(rs485Buf) && now - rs485Last < quiet && now - rs485First < RS485_HOLD_MS) return;
+  if (rs485Client && rs485Client.connected()) rs485Client.write(rs485Buf, rs485Have);
+  rs485Have = 0;
+}
+
 static void rs485Loop() {
   if (rs485Server.hasClient()) {
     WiFiClient incoming = rs485Server.available();
@@ -313,6 +339,7 @@ static void rs485Loop() {
       rs485Client.setNoDelay(true);
       enableKeepalive(rs485Client);
       while (rs485.available()) rs485.read();
+      rs485Have = 0;
     }
   }
 
@@ -327,12 +354,7 @@ static void rs485Loop() {
       }
     }
   }
-  int n = cfg.hasPins() ? rs485.available() : 0;
-  if (n > 0) {
-    n = rs485.readBytes(buf, min(n, (int)sizeof(buf)));
-    rs485Rx += n;
-    if (rs485Client && rs485Client.connected()) rs485Client.write(buf, n);
-  }
+  rs485Forward();
 }
 
 // ------------------------------------------------------------------- Bluetooth
@@ -371,6 +393,9 @@ struct BleLink {
   // Setzt der Bluetooth-Stack, ausgewertet wird im Bluetooth-Task.
   volatile bool up = false, failed = false, ended = false;
   volatile int reason = 0;
+  // Abrisse dieser Dauerverbindung und der letzte Grund (Code von NimBLE).
+  volatile uint16_t lost = 0;
+  volatile int lostReason = 0;
 };
 
 // Anzahl der Verbindungen aus platformio.ini. Laut Espressif laufen drei
@@ -445,10 +470,17 @@ static void bleReply(String line) {
 static void bleForward() {
   static const char *digits = "0123456789abcdef";
   BleChunk chunk;
-  // Laeuft staendig, deshalb fester Puffer statt String.
-  static char line[3 + 2 * sizeof(chunk.data) + 1];
+  // Laeuft staendig, deshalb fester Puffer statt String. Was zusammen ankommt,
+  // geht auch zusammen weiter, das spart Funkpakete.
+  static const size_t LINE = 3 + 2 * sizeof(chunk.data) + 1;
+  static char line[2 * LINE];
+  size_t n = 0;
+  auto flush = [&]() {
+    if (n && bleTcp && bleTcp.connected()) bleTcp.write((const uint8_t *)line, n);
+    n = 0;
+  };
   while (xQueueReceive(bleQueue, &chunk, 0) == pdTRUE) {
-    size_t n = 0;
+    if (n + LINE > sizeof(line)) flush();
     line[n++] = 'R';
     line[n++] = 'X';
     line[n++] = ' ';
@@ -457,8 +489,8 @@ static void bleForward() {
       line[n++] = digits[chunk.data[i] & 15];
     }
     line[n++] = '\n';
-    if (bleTcp && bleTcp.connected()) bleTcp.write((const uint8_t *)line, n);
   }
+  flush();
 }
 
 static BleLink *linkOf(const NimBLEAddress &addr) {
@@ -552,10 +584,10 @@ static void linkConnect(BleLink &l) {
     events.link = &l;
     l.client->setClientCallbacks(&events, false);
     l.client->setConnectTimeout(8000);
-    // Alle 60 bis 100 ms ein Austausch laesst dem WLAN und den anderen
-    // Verbindungen Luft. Erst 6 Sekunden Stille gelten als Abriss, damit eine
-    // WLAN-Suche keine Verbindung kostet.
-    l.client->setConnectionParams(48, 80, 0, 600);
+    // Alle 150 bis 200 ms ein Austausch laesst dem WLAN und den anderen
+    // Verbindungen Luft, sie teilen sich eine Antenne. Erst 10 Sekunden Stille
+    // gelten als Abriss, damit eine kurze Stoerung keine Verbindung kostet.
+    l.client->setConnectionParams(120, 160, 0, 1000);
   }
   l.up = l.failed = l.ended = false;
   linkState(l, BleLink::CONNECTING);
@@ -601,7 +633,11 @@ static void linkLoop(BleLink &l) {
       break;
     case BleLink::READY:
       if (!l.ended) break;
-      if (l.held) linkDrops++;
+      if (l.held) {
+        linkDrops++;
+        l.lostReason = l.reason;
+        l.lost++;
+      }
       if (selected == &l) {
         linkDeselect(false);
         bleReply("DISCONNECTED");
@@ -641,6 +677,8 @@ static void linksLoop() {
     BleLink *l = freeLink();
     if (!l) break;
     l->addr = holdList[i];
+    l->lost = 0;
+    l->lostReason = 0;
     l->held = true;
     l->fails = 0;
     l->retryAt = millis();
@@ -793,15 +831,23 @@ static String infoFields() {
     states[i] = l && l->state == BleLink::READY ? '1' : '0';
     states[i + 1] = 0;
   }
-  char s[360];
+  // lost: je Geraet der HOLD-Liste <abrisse>:<letzter grund>.
+  char lost[LINKS * 13 + 2] = "-";
+  for (uint8_t i = 0, at = 0; i < holdCount; i++) {
+    const BleLink *l = linkOf(holdList[i]);
+    at += snprintf(lost + at, sizeof(lost) - at, "%s%u:%d", i ? "," : "", l ? (unsigned)l->lost : 0,
+                   l ? (int)l->lostReason : 0);
+    if (at >= sizeof(lost)) break;
+  }
+  char s[440];
   snprintf(s, sizeof(s),
            "fw=%s uptime=%u heap=%u minheap=%u block=%u minblock=%u rssi=%d reset=%d restarts=%u why=%u "
-           "paired=%d trial=%d wifi=%s hello=%s maxlinks=%u links=%s free=%u drops=%u rs485=%d",
+           "paired=%d trial=%d wifi=%s hello=%s maxlinks=%u links=%s free=%u drops=%u rs485=%d lost=%s",
            FW_VERSION, (unsigned)uptimeSeconds(), (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMinFreeHeap(), (unsigned)largestBlock(),
            (unsigned)min(minBlock, largestBlock()), (int)WiFi.RSSI(), (int)esp_reset_reason(),
            (unsigned)restartLog.count, (unsigned)lastWhy, (int)cfg.paired, (int)onTrial, wifiResult,
-           helloResult, (unsigned)LINKS, states, (unsigned)freeLeft(), (unsigned)linkDrops, (int)cfg.hasPins());
+           helloResult, (unsigned)LINKS, states, (unsigned)freeLeft(), (unsigned)linkDrops, (int)cfg.hasPins(), lost);
   return s;
 }
 

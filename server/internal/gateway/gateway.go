@@ -72,7 +72,12 @@ func authenticate(c net.Conn, port int, key string) error {
 		}
 		return string(out)
 	}
-	nonce, ok := strings.CutPrefix(line(), "AUTH ")
+	first := line()
+	nonce, ok := strings.CutPrefix(first, "AUTH ")
+	if !ok && first == "" {
+		// Ein ESP32 ohne Schluessel schweigt hier. Ein gestoertes WLAN sieht genauso aus.
+		return errors.New("ESP32 meldet sich nicht zur Anmeldung. Meist ist nur das WLAN kurz gestört. Bleibt die Meldung bestehen, wurde die Verbindung am Gerät gelöst, der Schlüssel dort nie eingetragen oder die Firmware ist älter als 0.1.4")
+	}
 	if !ok {
 		return errors.New("ESP32 fragt nicht nach dem Schlüssel. Die Verbindung wurde am Gerät gelöst, der Schlüssel dort nie eingetragen oder die Firmware ist älter als 0.1.4")
 	}

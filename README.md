@@ -535,6 +535,13 @@ und liegt nur im Arbeitsspeicher. Nach einem Neustart des Programms ist sie weg.
 - Hat der ESP32 keinen Strom mehr, merkt das Programm das auch am RS485 nach etwa 20 Sekunden
   (ab 0.10.0, vorher bis zu 16 Minuten).
 
+Firmware ab 0.3.2:
+
+- WLAN und Bluetooth teilen sich im ESP32 eine Antenne. Antworten vom RS485 schickt das
+  Gateway deshalb gebündelt statt fast Byte für Byte. Mit den Neeys tauscht es sich nur
+  alle 150 bis 200 ms aus und wertet erst 10 Sekunden Stille als Abriss.
+- Den Grund eines Abrisses schreibt das Go-Programm ins Protokoll.
+
 Firmware ab 0.3.1:
 
 - Ohne eingetragene Pins bleibt der RS485-Anschluss aus.

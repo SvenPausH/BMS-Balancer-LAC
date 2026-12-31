@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +62,9 @@ func TestHoldAndFree(t *testing.T) {
 	waitFor(t, "Abriss", func() bool { return link(1) == "off" && link(0) == "on" })
 	g.Lose(sim.MAC(2), false)
 	waitFor(t, "wieder verbunden", func() bool { return link(1) == "on" })
+	waitFor(t, "Grund im Protokoll", func() bool {
+		return strings.Contains(fmt.Sprint(a.log.snapshot()), "Dauerverbindung abgerissen (Funkkontakt verloren)")
+	})
 
 	h := a.Handler()
 	if code := call(t, h, "POST", "/api/neey-free", `{"minutes":10}`, nil); code != 200 {
