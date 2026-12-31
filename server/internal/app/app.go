@@ -113,9 +113,10 @@ type App struct {
 
 	gwJob       GatewayJob
 	firmware    FirmwareState
-	browserPort int       // unter diesem Port hat ein Browser die Oberflaeche geoeffnet
-	helloTested time.Time // letzter Auftrag, die Selbstmeldung zu pruefen
-	neeyFree    time.Time // bis dahin gehoert Bluetooth der Handy-App
+	browserPort int                 // unter diesem Port hat ein Browser die Oberflaeche geoeffnet
+	helloTested time.Time           // letzter Auftrag, die Selbstmeldung zu pruefen
+	linkLost    map[string]linkLoss // zuletzt gemeldete Abrisse je Balancer
+	neeyFree    time.Time           // bis dahin gehoert Bluetooth der Handy-App
 
 	influxState OutputState
 	mqttState   OutputState
@@ -183,7 +184,7 @@ func (a *App) apply(cfg Config) {
 		}
 	}
 	if cfg.Gateway != a.cfg.Gateway {
-		a.gwInfo, a.gwErr = nil, ""
+		a.gwInfo, a.gwErr, a.linkLost = nil, "", nil
 	}
 	a.rs485 = &gateway.RS485{Host: cfg.Gateway, Key: cfg.GatewayKey, Port: a.rs485Port, Timeout: time.Duration(cfg.RS485TimeoMS) * time.Millisecond, Trace: a.trace}
 	if cfg.Driver == (bms.RN{}).ID() {
@@ -573,7 +574,8 @@ func askNeey(s *gateway.Session, command byte) ([]byte, error) {
 func exchangeNeey(s *gateway.Session, req []byte, wanted func([]byte) bool) ([]byte, error) {
 	var assembler neey.Assembler
 	var found []byte
-	err := s.Exchange(req, 6*time.Second, func(chunk []byte) bool {
+	// Laenger als die 10 Sekunden, nach denen der ESP32 einen Abriss feststellt.
+	err := s.Exchange(req, 11*time.Second, func(chunk []byte) bool {
 		for _, f := range assembler.Add(chunk) {
 			if wanted(f) {
 				found = f

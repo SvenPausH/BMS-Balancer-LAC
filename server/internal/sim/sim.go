@@ -4,6 +4,7 @@ package sim
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -40,6 +41,7 @@ type Gateway struct {
 	links              int            // Bluetooth-Verbindungen, 0 = Firmware vor 0.3.0
 	held               []string       // dauerhaft verbundene Balancer
 	lost               map[string]bool
+	drops              map[string]int // Abrisse je Balancer
 	freeUntil          time.Time
 	BMSFault           atomic.Int32 // einer der Fehler BMSNotSaved usw.
 	bmsSettings        map[[3]byte][]byte
@@ -481,6 +483,12 @@ func (g *Gateway) Lose(mac string, lost bool) {
 	if g.lost == nil {
 		g.lost = map[string]bool{}
 	}
+	if lost && !g.lost[mac] {
+		if g.drops == nil {
+			g.drops = map[string]int{}
+		}
+		g.drops[mac]++
+	}
 	g.lost[mac] = lost
 }
 
@@ -491,8 +499,9 @@ func (g *Gateway) linkInfo() string {
 	if g.links == 0 {
 		return ""
 	}
-	states := ""
+	states, lost := "", ""
 	for _, mac := range g.held {
+		lost += fmt.Sprintf(",%d:520", g.drops[mac])
 		if slices.Contains(held, mac) {
 			states += "1"
 		} else {
@@ -502,7 +511,7 @@ func (g *Gateway) linkInfo() string {
 	if states == "" {
 		states = "-"
 	}
-	return fmt.Sprintf(" maxlinks=%d links=%s free=%d drops=0", g.links, states, max(0, int(time.Until(g.freeUntil).Seconds()+.999)))
+	return fmt.Sprintf(" maxlinks=%d links=%s free=%d drops=0 lost=%s", g.links, states, max(0, int(time.Until(g.freeUntil).Seconds()+.999)), cmp.Or(strings.TrimPrefix(lost, ","), "-"))
 }
 
 // hold verarbeitet HOLD und FREE wie die Firmware ab 0.3.0.

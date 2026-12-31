@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -13,6 +15,23 @@ import (
 // niemand mit der Handy-App heran, ausser Bluetooth ist freigegeben.
 
 const freeMaxMinutes = 30
+
+type linkLoss struct{ count, code int }
+
+// lossReason uebersetzt den Code des Bluetooth-Stacks (NimBLE, 0x200 + HCI-Code).
+func lossReason(code int) string {
+	switch code {
+	case 0x208:
+		return "Funkkontakt verloren"
+	case 0x213:
+		return "vom Balancer beendet"
+	case 0x222:
+		return "Balancer antwortet am Funk nicht mehr"
+	case 0x23e:
+		return "Verbindung kam nicht zustande"
+	}
+	return fmt.Sprintf("Code %d", code)
+}
 
 // freeLeft sagt, wie lange Bluetooth noch freigegeben ist. Der Aufrufer haelt a.mu.
 func (a *App) freeLeft() time.Duration {
@@ -41,6 +60,21 @@ func (a *App) noteLinks(info map[string]string, held []string) {
 			links[mac] = map[byte]string{'0': "off", '1': "on"}[info["links"][i]]
 		}
 	}
+	// Ab Firmware 0.3.2 zaehlt der ESP32 die Abrisse je Balancer und nennt den Grund.
+	counts := info["lost"] != ""
+	lost := map[string]linkLoss{}
+	for i, part := range strings.Split(info["lost"], ",") {
+		if n, code, ok := strings.Cut(part, ":"); ok && i < len(held) {
+			var l linkLoss
+			l.count, _ = strconv.Atoi(n)
+			l.code, _ = strconv.Atoi(code)
+			lost[held[i]] = l
+			if before, known := a.linkLost[held[i]]; known && l.count > before.count {
+				a.log.note(true, "Neey %s: Dauerverbindung abgerissen (%s), wird neu aufgebaut", held[i], lossReason(l.code))
+			}
+		}
+	}
+	a.linkLost = lost
 	for mac, b := range a.balancers {
 		if b.Link == links[mac] {
 			continue
@@ -54,7 +88,7 @@ func (a *App) noteLinks(info map[string]string, held []string) {
 		switch {
 		case next.Link == "on":
 			a.log.note(true, "Neey %s: dauerhaft verbunden", mac)
-		case b.Link == "on" && next.Link == "off":
+		case b.Link == "on" && next.Link == "off" && !counts:
 			a.log.note(true, "Neey %s: Dauerverbindung abgerissen, wird neu aufgebaut", mac)
 		}
 	}
