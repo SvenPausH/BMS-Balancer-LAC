@@ -839,6 +839,8 @@ function mqttPart() {
   return el('section', {className: 'card'}, el('h2', {}, '6. MQTT'),
     el('p', {id: 'mqtt-status', role: 'status'}),
     check('Messwerte an einen MQTT-Broker senden', c, 'enabled'),
+    check('Akkus und Neeys in Home Assistant anlegen (nur Anzeige)', c, 'home_assistant'),
+    el('p', {className: 'muted'}, 'Für Home Assistant muss hier derselbe Broker stehen wie dort in der Integration „MQTT“.'),
     el('div', {className: 'row'},
       field('IP-Adresse des Brokers', c, 'host', {placeholder: '192.168.1.20'}),
       field('Port', c, 'port', {type: 'number', min: 1, max: 65535}),

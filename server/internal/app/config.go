@@ -67,6 +67,8 @@ type MQTTConfig struct {
 	Topic    string `json:"topic"`  // Anfang aller Themen
 	Retain   bool   `json:"retain"` // Broker merkt sich die letzten Werte
 	Seconds  int    `json:"seconds"`
+
+	HomeAssistant bool `json:"home_assistant"` // Geraete in Home Assistant anlegen
 }
 
 func (c MQTTConfig) target(id string, will output.Message) output.MQTT {

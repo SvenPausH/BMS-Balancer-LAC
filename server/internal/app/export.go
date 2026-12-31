@@ -202,11 +202,15 @@ func mqttMessages(s State, sent fresh) []output.Message {
 	for _, b := range s.BalancerSet {
 		if b.Cells != nil && b.Updated != nil && sent.isNew(b.MAC, *b.Updated) {
 			name, pack := s.Config.balancer(b.MAC)
+			_, _, low, high := extremes(b.Cells.Voltages)
 			add("neey/"+strings.ReplaceAll(b.MAC, ":", ""), struct {
 				Name string `json:"name"`
 				Pack string `json:"pack"`
 				BalancerState
-			}{name, pack, b})
+				CellMin  float64 `json:"cell_min"`
+				CellMax  float64 `json:"cell_max"`
+				CellDiff float64 `json:"cell_diff"`
+			}{name, pack, b, low, high, round3(high - low)})
 		}
 	}
 	return out
@@ -311,6 +315,7 @@ func (a *App) runMQTT(ctx context.Context) {
 	var cfg MQTTConfig
 	var conn *output.Conn
 	sent := fresh{}
+	home := haDevices{}
 	var next, ping, retry time.Time
 	random := make([]byte, 6)
 	rand.Read(random)
@@ -328,6 +333,12 @@ func (a *App) runMQTT(ctx context.Context) {
 	every(ctx, func() {
 		s := a.snapshot()
 		if s.Config.MQTT != cfg {
+			if !s.Config.MQTT.sameHome(cfg) {
+				if conn != nil {
+					conn.Publish(home.messages(State{})) // alle abmelden
+				}
+				home = haDevices{}
+			}
 			quit()
 			cfg, sent, next, retry = s.Config.MQTT, fresh{}, time.Time{}, time.Time{}
 			a.resetOutput(&a.mqttState)
@@ -342,10 +353,15 @@ func (a *App) runMQTT(ctx context.Context) {
 			if conn, err = cfg.target(id, status("offline")).Dial(ctx); err == nil {
 				messages = append(messages, status("online"))
 				sent = fresh{} // der Broker soll sofort den aktuellen Stand haben
+				home.resend()
 				next = time.Time{}
 			}
 		}
 		if err == nil {
+			if added := home.messages(s); len(added) > 0 {
+				messages = append(messages, added...)
+				sent, next = fresh{}, now.Add(haPause)
+			}
 			if now.After(next) {
 				next = now.Add(time.Duration(cfg.Seconds) * time.Second)
 				messages = append(messages, mqttMessages(s, sent)...)
