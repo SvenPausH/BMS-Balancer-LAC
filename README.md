@@ -84,20 +84,20 @@ Strg+C beendet das Programm. Wer Go installiert hat, kann stattdessen im Ordner
 |---|---|
 | VCC | 3,3 V (nicht 5 V, die Eingänge des ESP32 vertragen nur 3,3 V) |
 | GND | GND |
-| TXD (Ausgang des Adapters) | RX-Pin, Vorgabe GPIO16 |
-| RXD (Eingang des Adapters) | TX-Pin, Vorgabe GPIO17 |
+| TXD (Ausgang des Adapters) | RX-Pin, bei der Platine ESP32_Relay X1 GPIO35 |
+| RXD (Eingang des Adapters) | TX-Pin, bei der Platine ESP32_Relay X1 GPIO33 |
 | A / B | wie bisher am BMS |
 
 - Bei manchen Adaptern sind TXD und RXD aus Sicht des Gegenübers beschriftet.
   Kommt keine Antwort, die beiden Leitungen tauschen.
-- Die Vorgabe entspricht der ersten seriellen Schnittstelle der BSC-Firmware.
-  Sind die Leitungen woanders angeschlossen, trägst du die Pins später auf der
-  Webseite des Gateways ein.
-- **Achtung Relais:** Beim baugleich aussehenden Modul mit 7–30 V schaltet GPIO16
-  das Relais ([Quelle](https://devices.esphome.io/devices/ESP32-Relay-X1)). Ob das
-  auch für das Modul mit 7–60 V gilt, ist nicht geprüft. Klackert das Relais im
-  Takt der Abfrage, die Leitung zum Beispiel auf GPIO26 legen und dort eintragen.
-  Bei neuer Verdrahtung gleich GPIO26 (RX) und GPIO27 (TX) nehmen.
+- **Pins eintragen:** Ab Firmware 0.3.1 gibt es keine Vorgabe mehr. Ein frisch bespielter
+  ESP32 lässt den RS485-Anschluss aus, bis beide Pins eingetragen sind: auf seiner
+  Webseite oder nach dem festen Verbinden im Go-Programm unter „Einrichten“. Schon
+  gespeicherte Pins bleiben beim Update erhalten.
+- **Achtung Relais:** Auf der Platine ESP32_Relay X1 hängt an GPIO16 das Relais, auch bei
+  der Ausführung V1.2 mit 7–60 V. Dort RX 35 und TX 33 eintragen, nie 16. Firmware bis
+  0.3.0 nahm nach dem ersten Aufspielen 16 und 17 an. Dann kann das Relais klackern und der
+  ESP32 immer wieder neu starten. Abhilfe: aktuelle Firmware per Kabel aufspielen.
 - Es darf nur ein Gerät am RS485 fragen. Das BSC also vorher abklemmen.
 - Refinergy RN150 mit mehreren RS485-Buchsen: Laut Praxistest hängen B und C am selben Bus,
   über den die Akkus auch untereinander reden. A ist davon getrennt und deshalb ruhiger.
@@ -153,7 +153,8 @@ des Gateways, mit `esp32-firmware-….bin` aus dem Release.
 
 1. Mit dem WLAN `BMS-Gateway-XXXX` verbinden, Passwort `bmsgateway`.
 2. http://192.168.4.1/setup öffnen, Benutzer `admin`, Passwort `bmsgateway`.
-3. WLAN, bei Bedarf Pins, und ein eigenes Passwort eintragen, speichern.
+3. WLAN, die beiden RS485-Pins und ein eigenes Passwort eintragen, speichern. Die Pins gehen
+   auch später im Go-Programm.
 4. Die neue IP-Adresse steht im Router. Am besten dort fest vergeben.
 
 Ist das WLAN länger als eine Minute weg, öffnet das Gateway wieder sein eigenes
@@ -255,8 +256,8 @@ nicht belegt. Bytes mit unklarer Bedeutung zeigt es roh an.
 
 ### ESP32 fest verbinden
 
-> Noch neu: Das Verbinden selbst klappt an einem echten ESP32. WLAN-Wechsel, Firmware-Update
-> über das Go-Programm und das Lösen am Gerät sind bisher nur im Emulator geprüft.
+> Noch neu: Das Verbinden und das Firmware-Update über das Go-Programm klappen an einem echten
+> ESP32. WLAN-Wechsel und das Lösen am Gerät sind bisher nur im Emulator geprüft.
 
 Ab Firmware 0.2.0. Das Programm sieht nach, was unter der IP-Adresse antwortet, und fragt:
 „Dauerhaft verbinden?“ Dann tauschen beide einen Schlüssel aus. Abtippen muss ihn niemand. Hat
@@ -343,7 +344,8 @@ Programm nur an.
 
 ### Neeys dauerhaft verbinden
 
-> Noch neu: im Emulator geprüft, aber noch nicht an einem echten ESP32.
+> Noch neu: An einem echten ESP32 mit zwei Neeys klappt das Verbinden, Erfahrung im
+> Dauerbetrieb fehlt noch.
 
 Ein Neey nimmt nur eine Bluetooth-Verbindung an. Ab Firmware 0.3.0 hält der ESP32 deshalb alle
 eingetragenen Neeys dauerhaft verbunden. Solange die Verbindung steht, kommt niemand sonst mit
@@ -532,6 +534,10 @@ und liegt nur im Arbeitsspeicher. Nach einem Neustart des Programms ist sie weg.
 - Nach 15 Minuten ohne WLAN startet es neu.
 - Hat der ESP32 keinen Strom mehr, merkt das Programm das auch am RS485 nach etwa 20 Sekunden
   (ab 0.10.0, vorher bis zu 16 Minuten).
+
+Firmware ab 0.3.1:
+
+- Ohne eingetragene Pins bleibt der RS485-Anschluss aus.
 
 Firmware ab 0.3.0:
 

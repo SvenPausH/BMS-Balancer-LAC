@@ -20,8 +20,13 @@ Pins der BSC-Hardware laut [Quellcode](https://github.com/shining-man/bsc_fw/blo
 | Serial 1 | 23 | 25 | 2 |
 | Serial 2 | 35 | 33 | 3 (Senden), 32 (Empfangen) |
 
-16 und 17 sind auch die Vorgabe des Gateways. Bei Serial 1 oder 2 trägst du die Pins nach
-dem Aufspielen unter `/setup` ein.
+Die passenden Pins trägst du nach dem Aufspielen unter `/setup` ein. Bis dahin bleibt der
+RS485-Anschluss aus (ab Firmware 0.3.1).
+
+**Platine ESP32_Relay X1** (ein Relais, zum Beispiel V1.2 mit 7–60 V): An GPIO16 hängt das
+Relais, Serial 0 ist dort also nicht nutzbar. Es passt Serial 2 mit RX 35 und TX 33. Für die
+erste Übertragung keine Firmware bis 0.3.0 nehmen: Sie benutzt GPIO16 sofort, das Relais kann
+klackern und der ESP32 immer wieder neu starten.
 
 Das Gateway steuert kein Relais und kein CAN. Wer das BSC dafür nutzt, darf es nicht ersetzen.
 
@@ -72,13 +77,16 @@ Die Datei enthält das WLAN-Passwort, also nicht weitergeben.
 
 ## 4. Gateway aufspielen
 
+`esp32-gateway-…-komplett.bin` aus dem
+[neuesten Release](https://github.com/SvenPausH/BMS-Balancer-LAC/releases/latest) in den Ordner laden.
+
 ```
 ~/esptool/bin/esptool.py --port /dev/ttyUSB0 --baud 460800 erase_flash
-~/esptool/bin/esptool.py --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 esp32-gateway-0.1.5-komplett.bin
+~/esptool/bin/esptool.py --port /dev/ttyUSB0 --baud 460800 write_flash 0x0 esp32-gateway-*-komplett.bin
 ```
 
 Am Ende muss `Hash of data verified.` stehen. Die Datei enthält Bootloader,
-Speicheraufteilung und Firmware. `esp32-firmware-0.1.5.bin` ist nur für das Update über die
+Speicheraufteilung und Firmware. `esp32-firmware-….bin` ist nur für das Update über die
 Webseite und gehört nicht an die Adresse 0.
 
 ## 5. Einrichten
@@ -103,7 +111,7 @@ Danach laufen Firmware, WLAN und Einstellungen wieder wie zum Zeitpunkt der Sich
 ## Ohne USB über die BSC-Webseite
 
 Die Speicheraufteilung passt: Das Gateway braucht 1,07 MiB, das BSC hat je Firmware 1,5 MiB
-Platz (neuere Aufteilung: 1,69 MiB). `esp32-firmware-0.1.5.bin` ließe sich also unter
+Platz (neuere Aufteilung: 1,69 MiB). `esp32-firmware-….bin` ließe sich also unter
 `http://<Adresse des BSC>/settings/webota/` hochladen. Zurück ginge es mit der OTA-Datei des
 BSC über die Webseite des Gateways.
 
