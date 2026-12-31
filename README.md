@@ -248,6 +248,13 @@ Unter „Einrichten“:
    muss dabei geschlossen sein.
 4. Alles speichern.
 
+Unter „BMS-Verlauf“ liest das Programm die Einträge, die das RN150 selbst gespeichert hat
+(bis zu 500), wie „History records“ in der Gobel-Software: Zeit, Spannung, Strom,
+Kapazität, Zellen, Temperaturen, Alarme, Schutz und Störungen. Das dauert einige Minuten,
+die normale Abfrage läuft dabei weiter. Speichern lässt sich der Verlauf als CSV-Datei.
+Der Befehl steht nicht in der Protokollbeschreibung und ist aus der Gobel-Software
+abgelesen. Er liest nur und ist noch an keinem echten BMS getestet.
+
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
 speichert sie auf Wunsch als Textdatei. Die Seite ist aufgeteilt wie die Gobel-Software
 (RfnBMS Tools 1.01.02), mit denselben Bezeichnungen und Einheiten. Was die Gobel-Software

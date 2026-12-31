@@ -11,6 +11,7 @@ let loginNeeded = false; // ohne Anmeldung gibt es nichts zu sehen
 let access = null;     // bearbeiteter Passwortschutz
 let esp = null;        // Gateway-Karte: gefundener ESP32, seine Einstellungen, Eingaben
 let neey = null;       // bearbeitete Neey-Einstellungen
+let history = null;    // gelesener BMS-Verlauf {address, only, cells, data}
 let settings = null;   // gelesene BMS-Einstellungen {address, list}
 
 // Baut Elemente; Texte landen immer als Text, nie als HTML.
@@ -257,6 +258,112 @@ function eventsPart() {
     el('div', {className: 'wide'}, el('table', {},
       el('thead', {}, el('tr', {}, ['Zeit', 'Akku', 'Was'].map((h) => el('th', {}, h)))),
       el('tbody', {}, state.events.map((e) => el('tr', {}, el('td', {}, eventTime(e)), el('td', {}, packName(e.address)), el('td', {}, e.text)))))));
+}
+
+// ---------------------------------------------------------------- BMS-Verlauf
+
+const historyMessages = (e) => [...e.faults.map((t) => 'Störung: ' + t), ...e.protections.map((t) => 'Schutz: ' + t), ...e.alarms.map((t) => 'Alarm: ' + t)];
+
+async function loadHistory(address) {
+  const mine = history = {only: false, cells: false, ...history, address, data: null, error: ''};
+  try {
+    mine.data = await api('GET', 'history/' + address);
+  } catch (e) {
+    mine.error = e.message;
+  }
+  if (history === mine && location.hash === '#verlauf') render(true);
+}
+
+function viewHistory() {
+  const driver = driverInfo(state.config.driver);
+  if (driver && !driver.history) return [el('div', {className: 'card'}, el('h2', {}, 'Verlauf im BMS'), el('p', {}, `Bei ${driver.name} kann das Programm den Verlauf noch nicht auslesen.`))];
+  const addresses = state.packs.map((p) => p.address);
+  if (addresses.length && (!history || !addresses.includes(history.address))) {
+    loadHistory(state.history.running ? state.history.address : addresses[0]);
+  }
+  const running = state.history.running;
+  const start = async () => {
+    await api('POST', 'history/' + history.address);
+    await refresh();
+    render(true);
+  };
+  const card = el('section', {className: 'card'}, el('h2', {}, 'Verlauf im BMS'),
+    el('p', {}, 'Liest die Einträge, die das BMS selbst gespeichert hat, wie „History records“ in der Gobel-Software. Das verändert nichts im BMS und dauert bei 500 Einträgen einige Minuten. Die normale Abfrage läuft dabei weiter.'),
+    el('div', {className: 'row'}, el('label', {}, 'Akku', el('select', {disabled: running, onchange: (e) => loadHistory(Number(e.target.value))}, addresses.map((a) =>
+      el('option', {value: a, selected: history && history.address === a}, packName(a))))),
+    running ? el('button', {onclick: (e) => action(e.target, '', async () => { await api('POST', 'history/' + state.history.address + '/stop'); })}, 'Abbrechen')
+      : el('button', {className: 'main', disabled: !addresses.length, onclick: (e) => action(e.target, '', start)}, history && history.data && history.data.entries.length ? 'Neu lesen' : 'Verlauf lesen'),
+    !running && history && history.data && history.data.entries.length ? el('button', {onclick: saveHistory}, 'Als CSV speichern') : null),
+    el('p', {id: 'history-status', role: 'status'}),
+    running ? el('progress', {id: 'history-progress'}) : null);
+  return [el('div', {className: 'setup'}, card), historyTable()].filter(Boolean);
+}
+
+function historyTable() {
+  if (!history) return null;
+  if (history.error) return el('p', {className: 'alert'}, history.error);
+  if (!history.data || !history.data.entries.length) return null;
+  const {data} = history;
+  const list = history.only ? data.entries.filter((e) => historyMessages(e).length) : data.entries;
+  const count = history.cells ? Math.max(...data.entries.map((e) => (e.cells || []).length)) : 0;
+  const n = (v, digits) => el('td', {className: 'num'}, num(v, digits));
+  const temps = (t) => (t || []).map((v) => num(v, 0)).join(' / ');
+  const head = (text, right) => el('th', {className: right ? 'num' : ''}, text);
+  return el('section', {className: 'card history'}, el('h2', {}, `${packName(history.address)}, gelesen ${new Date(data.read).toLocaleString('de-DE')}`),
+    el('p', {className: 'muted'}, `${data.entries.length} Einträge, Zeiten laut Uhr im BMS.` + (data.missing ? ` ${data.missing} Einträge ließen sich nicht lesen.` : '') + (data.partial ? ' Das Lesen wurde vorzeitig beendet.' : '')),
+    check('Nur Einträge mit Alarm, Schutz oder Störung', history, 'only', () => render(true)),
+    check('Alle Zellspannungen zeigen', history, 'cells', () => render(true)),
+    list.length ? el('div', {className: 'wide'}, el('table', {},
+      el('thead', {}, el('tr', {}, head('Zeit'), head('Meldungen'), head('Spannung (V)', 1), head('Strom (A)', 1), head('Rest (Ah)', 1), head('Voll (Ah)', 1),
+        head('Zelle max. (V)', 1), head('Zelle min. (V)', 1), head('Unterschied (mV)', 1), head('Zellen (°C)'), head('MOSFET (°C)'), head('Umgebung (°C)'),
+        Array.from({length: count}, (_, i) => head('Z' + (i + 1), 1)))),
+      el('tbody', {}, list.map((e) => el('tr', {}, el('td', {}, historyTime(e)), el('td', {className: historyMessages(e).length ? 'text' : 'muted'}, historyMessages(e).join(', ') || 'keine'),
+        n(e.voltage, 2), n(e.current, 2), n(e.remaining_ah, 1), n(e.full_ah, 1), n(e.max_cell, 3), n(e.min_cell, 3), n((e.max_cell - e.min_cell) * 1000, 0),
+        el('td', {}, temps(e.cell_temps)), el('td', {}, temps(e.mos_temps)), el('td', {}, temps(e.ambient_temps)),
+        Array.from({length: count}, (_, i) => el('td', {className: 'num'}, e.cells && e.cells[i] !== undefined ? num(e.cells[i], 3) : '–')))))))
+      : el('p', {}, 'In keinem Eintrag steht ein Alarm, ein Schutz oder eine Störung.'));
+}
+
+const historyTime = (e) => e.time.replace(/^(\d{4})-(\d\d)-(\d\d)/, '$3.$2.$1');
+
+function historyStatus() {
+  const e = $('history-status');
+  if (!e || !history) return;
+  const h = state.history;
+  if (historyStatus.running && !h.running) { // fertig: Ergebnis holen
+    historyStatus.running = false;
+    loadHistory(h.address);
+  }
+  if (h.running && !historyStatus.running) { // auch von einem anderen Browser gestartet
+    historyStatus.running = true;
+    history.address = h.address;
+    return render(true);
+  }
+  if ($('history-progress')) {
+    $('history-progress').max = h.total || 1;
+    $('history-progress').value = h.done;
+  }
+  e.textContent = h.running ? (h.total ? `${packName(h.address)}: ${h.done} von ${h.total} Einträgen gelesen …` : 'Anzahl der Einträge wird abgefragt …')
+    : history && h.address === history.address ? h.error : '';
+  e.className = h.running ? '' : 'bad';
+}
+
+// Trennzeichen und Komma wie in einer deutschen Tabellenkalkulation.
+function saveHistory() {
+  const {entries} = history.data;
+  const most = (key) => Math.max(...entries.map((e) => (e[key] || []).length));
+  const groups = [['Zelle', 'cells', 'V', 3], ['Zelltemperatur', 'cell_temps', '°C', 1], ['MOSFET', 'mos_temps', '°C', 1], ['Umgebung', 'ambient_temps', '°C', 1]].map((g) => [...g, most(g[1])]);
+  const plain = (v, digits) => v === undefined ? '' : v.toFixed(digits).replace('.', ',');
+  const lines = [['Zeit (Uhr des BMS)', 'Spannung (V)', 'Strom (A)', 'Restkapazität (Ah)', 'Vollkapazität (Ah)', 'Höchste Zelle (V)', 'Niedrigste Zelle (V)', 'Alarm', 'Schutz', 'Störung',
+    ...groups.flatMap(([name, , unit, , count]) => Array.from({length: count}, (_, i) => `${name} ${i + 1} (${unit})`)), 'Rohdaten']];
+  for (const e of entries) {
+    lines.push([e.time, plain(e.voltage, 3), plain(e.current, 2), plain(e.remaining_ah, 2), plain(e.full_ah, 2), plain(e.max_cell, 3), plain(e.min_cell, 3),
+      e.alarms.join(', '), e.protections.join(', '), e.faults.join(', '),
+      ...groups.flatMap(([, key, , digits, count]) => Array.from({length: count}, (_, i) => plain((e[key] || [])[i], digits))), e.raw]);
+  }
+  const url = URL.createObjectURL(new Blob(['\ufeff' + lines.map((l) => l.join(';')).join('\r\n') + '\r\n'], {type: 'text/csv'}));
+  el('a', {href: url, download: `bms-verlauf-adresse-${history.address}.csv`}).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ----------------------------------------------------------- BMS-Einstellungen
@@ -1063,7 +1170,7 @@ function gatewayText() {
   return `ESP32 verbunden, Firmware ${g.fw}, läuft seit ${Math.floor(g.uptime / 3600)} h ${Math.floor(g.uptime / 60) % 60} min, WLAN ${g.rssi} dBm` + (state.firmware.newer ? `, neue Firmware ${state.firmware.latest} verfügbar` : '');
 }
 
-const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#neey': viewNeey, '#einrichten': viewSetup, '#protokoll': viewLog};
+const views = {'#akkus': viewPacks, '#einstellungen': viewSettings, '#verlauf': viewHistory, '#neey': viewNeey, '#einrichten': viewSetup, '#protokoll': viewLog};
 
 // Nur Akkus und Protokoll zeichnen sich laufend neu, sonst gingen Eingaben verloren.
 function render(force) {
@@ -1106,6 +1213,7 @@ function render(force) {
   render.job = job.running;
   versionStatus();
   freeStatus();
+  historyStatus();
   if ($('sniff-status')) [$('sniff-status').textContent, $('sniff-status').className] = sniffText(state.sniff);
   for (const id of ['influx', 'mqtt']) {
     const e = $(id + '-status');
