@@ -31,6 +31,8 @@ type Gateway struct {
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
 	Noisy              atomic.Bool  // Akkus reden wie am echten Bus dazwischen
+	HistoryNew         atomic.Int32 // so viele Eintraege kamen seit dem Start zum Verlauf hinzu
+	Swapped            atomic.Int32 // vertauscht die Akkus: mit 3 tauschen Adresse 1 und 2
 	NeeyFault          atomic.Int32 // 1: quittiert, speichert aber nicht; 2: antwortet beim Schreiben nicht; 3: trennt nach dem ersten Schreiben
 	started            time.Time
 	manage             manage
@@ -297,7 +299,7 @@ func (g *Gateway) answer(addr int, cid2, cid3 byte) (info []byte, rtn byte) {
 	case simSettings[[2]byte{cid2, cid3}] != "":
 		info = append(info, g.bmsBlock(byte(addr), cid2, cid3)...)
 	case cid2 == 0xC2 && cid3 == 6:
-		info = append(info, "SIMULATION"...)
+		info = append(info, fmt.Sprintf("SIMULATION%02d", int32(addr)^g.Swapped.Load())...)
 	case cid2 == 0xC2 && cid3 == 9:
 		now := time.Now().Add(g.clockError(addr))
 		info = append(info, byte(now.Second()), byte(now.Minute()), byte(now.Hour()), byte(now.Day()), byte(now.Month()), byte(now.Year()-2000))
@@ -327,6 +329,8 @@ func (g *Gateway) historyAnswer(addr int, cid3 byte, req []byte) (info []byte, r
 	if i < 1 || i > HistorySize {
 		return nil, 0x06
 	}
+	addr ^= int(g.Swapped.Load())
+	i -= int(g.HistoryNew.Load())
 	t := g.started.Add(-time.Duration(i) * 47 * time.Minute)
 	info = append(info, byte(addr))
 	info = be.AppendUint32(info, uint32(t.Second()<<26|t.Minute()<<20|t.Hour()<<15|t.Day()<<10|int(t.Month())<<6|(t.Year()-2000)))

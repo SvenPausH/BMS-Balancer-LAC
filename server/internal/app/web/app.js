@@ -11,8 +11,8 @@ let loginNeeded = false; // ohne Anmeldung gibt es nichts zu sehen
 let access = null;     // bearbeiteter Passwortschutz
 let esp = null;        // Gateway-Karte: gefundener ESP32, seine Einstellungen, Eingaben
 let neey = null;       // bearbeitete Neey-Einstellungen
-let history = null;    // gelesener BMS-Verlauf {address, only, cells, data}
-let settings = null;   // gelesene BMS-Einstellungen {address, list}
+let history = null;    // gemerkter BMS-Verlauf {address, only, limit, cells, data}
+let settings = null;   // BMS-Einstellungen {address, read, stored, list}
 
 // Baut Elemente; Texte landen immer als Text, nie als HTML.
 function el(tag, attrs, ...children) {
@@ -264,54 +264,78 @@ function eventsPart() {
 
 const historyMessages = (e) => [...e.faults.map((t) => 'Störung: ' + t), ...e.protections.map((t) => 'Schutz: ' + t), ...e.alarms.map((t) => 'Alarm: ' + t)];
 
-async function loadHistory(address) {
-  const mine = history = {only: false, cells: false, ...history, address, data: null, error: ''};
+const HISTORY_PAGE = 500;
+
+// Holt den gemerkten Verlauf vom Programm, das BMS wird dabei nicht gefragt.
+async function loadHistory(change) {
+  const mine = history = {only: false, cells: false, limit: HISTORY_PAGE, data: null, ...history, error: '', loading: true, ...change};
   try {
-    mine.data = await api('GET', 'history/' + address);
+    mine.data = await api('GET', `history/${mine.address}?limit=${mine.limit}&only=${mine.only ? 1 : 0}`);
   } catch (e) {
+    mine.data = null;
     mine.error = e.message;
   }
+  mine.loading = false;
   if (history === mine && location.hash === '#verlauf') render(true);
 }
+const historyOf = (address) => loadHistory({address, limit: HISTORY_PAGE, data: null});
 
 function viewHistory() {
   const driver = driverInfo(state.config.driver);
   if (driver && !driver.history) return [el('div', {className: 'card'}, el('h2', {}, 'Verlauf im BMS'), el('p', {}, `Bei ${driver.name} kann das Programm den Verlauf noch nicht auslesen.`))];
   const addresses = state.packs.map((p) => p.address);
   if (addresses.length && (!history || !addresses.includes(history.address))) {
-    loadHistory(state.history.running ? state.history.address : addresses[0]);
+    historyOf(state.history.running ? state.history.address : addresses[0]);
   }
-  const running = state.history.running;
-  const start = async () => {
-    await api('POST', 'history/' + history.address);
+  const busy = state.history.running;
+  const start = (all) => (e) => action(e.target, '', async () => {
+    await api('POST', 'history/' + history.address + (all ? '?all=1' : ''));
     await refresh();
     render(true);
-  };
+  });
+  const has = history && history.data && history.data.read;
+  const daily = check('Einmal am Tag von selbst lesen, bei allen Akkus', {on: state.config.history_daily}, 'on', null, async (on) => {
+    try {
+      await api('PUT', 'config', {...state.config, history_daily: on});
+      if (draft) draft.history_daily = on;
+      await refresh();
+    } catch (e) {
+      notice('Fehler: ' + e.message);
+      render(true);
+    }
+  });
+  if (state.access.level < 2) daily.querySelector('input').disabled = true;
   const card = el('section', {className: 'card'}, el('h2', {}, 'Verlauf im BMS'),
-    el('p', {}, 'Liest die Einträge, die das BMS selbst gespeichert hat, wie „History records“ in der Gobel-Software. Das verändert nichts im BMS und dauert bei 500 Einträgen einige Minuten. Die normale Abfrage läuft dabei weiter.'),
-    el('div', {className: 'row'}, el('label', {}, 'Akku', el('select', {disabled: running, onchange: (e) => loadHistory(Number(e.target.value))}, addresses.map((a) =>
+    el('p', {}, 'Liest die Einträge, die das BMS selbst gespeichert hat, wie „History records“ in der Gobel-Software. Das verändert nichts im BMS, und die normale Abfrage läuft weiter. Gelesene Einträge merkt sich das Programm, auch wenn das BMS sie längst überschrieben hat.'),
+    el('div', {className: 'row'}, el('label', {}, 'Akku', el('select', {disabled: busy, onchange: (e) => historyOf(Number(e.target.value))}, addresses.map((a) =>
       el('option', {value: a, selected: history && history.address === a}, packName(a))))),
-    running ? el('button', {onclick: (e) => action(e.target, '', async () => { await api('POST', 'history/' + state.history.address + '/stop'); })}, 'Abbrechen')
-      : el('button', {className: 'main', disabled: !addresses.length, onclick: (e) => action(e.target, '', start)}, history && history.data && history.data.entries.length ? 'Neu lesen' : 'Verlauf lesen'),
-    !running && history && history.data && history.data.entries.length ? el('button', {onclick: saveHistory}, 'Als CSV speichern') : null),
+    busy ? el('button', {onclick: (e) => action(e.target, '', async () => { await api('POST', 'history/' + state.history.address + '/stop'); })}, 'Abbrechen')
+      : el('button', {className: 'main', disabled: !addresses.length, onclick: start(false)}, has ? 'Neue Einträge lesen' : 'Verlauf lesen'),
+    !busy && has ? el('button', {onclick: start(true)}, 'Alle neu lesen') : null,
+    !busy && has ? el('button', {onclick: (e) => action(e.target, '', saveHistory)}, 'Als CSV speichern') : null),
     el('p', {id: 'history-status', role: 'status'}),
-    running ? el('progress', {id: 'history-progress'}) : null);
+    busy ? el('progress', {id: 'history-progress'}) : null,
+    daily, el('p', {className: 'muted'}, 'Sinnvoll, wenn du einem Problem nachgehst: Das BMS behält nur die letzten 500 Einträge, das können wenige Tage sein. Alle Einträge zu lesen dauert einige Minuten, nur die neuen meist Sekunden.'));
   return [el('div', {className: 'setup'}, card), historyTable()].filter(Boolean);
 }
 
 function historyTable() {
   if (!history) return null;
   if (history.error) return el('p', {className: 'alert'}, history.error);
-  if (!history.data || !history.data.entries.length) return null;
+  if (!history.data) return null;
+  if (history.data.waiting) return el('p', {className: 'muted'}, 'Warte auf eine Antwort dieses Akkus, dann erscheint sein gemerkter Verlauf.');
+  if (!history.data.read) return el('p', {className: 'muted'}, 'Der Verlauf dieses Akkus wurde noch nie gelesen.');
   const {data} = history;
-  const list = history.only ? data.entries.filter((e) => historyMessages(e).length) : data.entries;
-  const count = history.cells ? Math.max(...data.entries.map((e) => (e.cells || []).length)) : 0;
+  const list = data.entries;
+  const count = history.cells ? Math.max(0, ...data.entries.map((e) => (e.cells || []).length)) : 0;
   const n = (v, digits) => el('td', {className: 'num'}, num(v, digits));
   const temps = (t) => (t || []).map((v) => num(v, 0)).join(' / ');
   const head = (text, right) => el('th', {className: right ? 'num' : ''}, text);
-  return el('section', {className: 'card history'}, el('h2', {}, `${packName(history.address)}, gelesen ${new Date(data.read).toLocaleString('de-DE')}`),
-    el('p', {className: 'muted'}, `${data.entries.length} Einträge, Zeiten laut Uhr im BMS.` + (data.missing ? ` ${data.missing} Einträge ließen sich nicht lesen.` : '') + (data.partial ? ' Das Lesen wurde vorzeitig beendet.' : '')),
-    check('Nur Einträge mit Alarm, Schutz oder Störung', history, 'only', () => render(true)),
+  const older = data.matches - list.length;
+  return el('section', {className: 'card history'}, el('h2', {}, `${packName(history.address)}, zuletzt gelesen ${new Date(data.read).toLocaleString('de-DE')}`),
+    el('p', {className: 'muted'}, `${num(data.total, 0)} Einträge gemerkt, Zeiten laut Uhr im BMS.`),
+    data.gap ? el('p', {className: 'alert'}, (data.missing ? `${data.missing} Einträge ließen sich nicht lesen.` : 'Das letzte Lesen wurde vorzeitig beendet.') + ' Dazwischen können Einträge fehlen, deshalb liest das Programm beim nächsten Mal alle.') : null,
+    check('Nur Einträge mit Alarm, Schutz oder Störung', history, 'only', () => loadHistory({limit: HISTORY_PAGE})),
     check('Alle Zellspannungen zeigen', history, 'cells', () => render(true)),
     list.length ? el('div', {className: 'wide'}, el('table', {},
       el('thead', {}, el('tr', {}, head('Zeit'), head('Meldungen'), head('Spannung (V)', 1), head('Strom (A)', 1), head('Rest (Ah)', 1), head('Voll (Ah)', 1),
@@ -321,7 +345,8 @@ function historyTable() {
         n(e.voltage, 2), n(e.current, 2), n(e.remaining_ah, 1), n(e.full_ah, 1), n(e.max_cell, 3), n(e.min_cell, 3), n((e.max_cell - e.min_cell) * 1000, 0),
         el('td', {}, temps(e.cell_temps)), el('td', {}, temps(e.mos_temps)), el('td', {}, temps(e.ambient_temps)),
         Array.from({length: count}, (_, i) => el('td', {className: 'num'}, e.cells && e.cells[i] !== undefined ? num(e.cells[i], 3) : '–')))))))
-      : el('p', {}, 'In keinem Eintrag steht ein Alarm, ein Schutz oder eine Störung.'));
+      : el('p', {}, history.only ? 'In keinem Eintrag steht ein Alarm, ein Schutz oder eine Störung.' : 'Keine Einträge.'),
+    older > 0 ? el('div', {className: 'row'}, el('button', {onclick: (e) => action(e.target, '', () => loadHistory({limit: history.limit + HISTORY_PAGE}))}, 'Ältere zeigen'), el('span', {className: 'muted'}, `${num(older, 0)} weitere`)) : null);
 }
 
 const historyTime = (e) => e.time.replace(/^(\d{4})-(\d\d)-(\d\d)/, '$3.$2.$1');
@@ -332,26 +357,30 @@ function historyStatus() {
   const h = state.history;
   if (historyStatus.running && !h.running) { // fertig: Ergebnis holen
     historyStatus.running = false;
-    loadHistory(h.address);
+    historyOf(h.address);
   }
   if (h.running && !historyStatus.running) { // auch von einem anderen Browser gestartet
     historyStatus.running = true;
-    history.address = h.address;
+    if (history.address !== h.address) historyOf(h.address);
     return render(true);
   }
   if ($('history-progress')) {
-    $('history-progress').max = h.total || 1;
-    $('history-progress').value = h.done;
+    if (h.all) {
+      $('history-progress').max = h.total || 1;
+      $('history-progress').value = h.done;
+    }
   }
-  e.textContent = h.running ? (h.total ? `${packName(h.address)}: ${h.done} von ${h.total} Einträgen gelesen …` : 'Anzahl der Einträge wird abgefragt …')
-    : history && h.address === history.address ? h.error : '';
-  e.className = h.running ? '' : 'bad';
+  const added = h.added === 1 ? '1 neuer Eintrag' : `${num(h.added, 0)} neue Einträge`;
+  e.textContent = h.running ? (!h.total ? 'Anzahl der Einträge wird abgefragt …' : h.all ? `${packName(h.address)}: ${h.done} von ${h.total} Einträgen gelesen …` : `${packName(h.address)}: ${added} gelesen …`)
+    : h.address !== history.address || !h.finished ? '' : h.error ? h.error + (h.added ? ` (${added} gespeichert)` : '') : h.added ? added + ' gespeichert.' : 'Keine neuen Einträge.';
+  e.className = h.error ? 'bad' : '';
+  if (history.data && history.data.waiting && !history.loading) loadHistory();
 }
 
 // Trennzeichen und Komma wie in einer deutschen Tabellenkalkulation.
-function saveHistory() {
-  const {entries} = history.data;
-  const most = (key) => Math.max(...entries.map((e) => (e[key] || []).length));
+async function saveHistory() {
+  const {entries} = await api('GET', `history/${history.address}?limit=0`); // alle, auch die nicht gezeigten
+  const most = (key) => entries.reduce((n, e) => Math.max(n, (e[key] || []).length), 0);
   const groups = [['Zelle', 'cells', 'V', 3], ['Zelltemperatur', 'cell_temps', '°C', 1], ['MOSFET', 'mos_temps', '°C', 1], ['Umgebung', 'ambient_temps', '°C', 1]].map((g) => [...g, most(g[1])]);
   const plain = (v, digits) => v === undefined ? '' : v.toFixed(digits).replace('.', ',');
   const lines = [['Zeit (Uhr des BMS)', 'Spannung (V)', 'Strom (A)', 'Restkapazität (Ah)', 'Vollkapazität (Ah)', 'Höchste Zelle (V)', 'Niedrigste Zelle (V)', 'Alarm', 'Schutz', 'Störung',
@@ -368,22 +397,41 @@ function saveHistory() {
 
 // ----------------------------------------------------------- BMS-Einstellungen
 
+// Holt die gemerkten Einstellungen vom Programm, das BMS wird dabei nicht gefragt.
+async function loadSettings(address) {
+  const mine = settings = {address, list: null, stored: true, loading: true, error: ''};
+  try {
+    Object.assign(mine, await api('GET', 'settings/' + address));
+  } catch (e) {
+    mine.error = e.message;
+  }
+  mine.loading = false;
+  if (settings === mine && location.hash === '#einstellungen') render(true);
+}
+
 function viewSettings() {
   const addresses = state.packs.map((p) => p.address);
-  const select = el('select', {id: 'address'}, addresses.map((a) =>
+  if (addresses.length && !settings) loadSettings(addresses[0]);
+  const select = el('select', {id: 'address', onchange: (e) => loadSettings(Number(e.target.value))}, addresses.map((a) =>
     el('option', {value: a, selected: settings && settings.address === a}, packName(a))));
   if (settings && settings.edit) return [el('div', {className: 'setup'}, bmsEditor(settings.edit))];
+  const has = settings && settings.list;
   const card = el('div', {className: 'card'}, el('h2', {}, 'Einstellungen im BMS'),
-    el('p', {}, 'Liest alle beschriebenen Einstellungen. Das Lesen verändert nichts. Gruppen, Reihenfolge und Einheiten sind wie in der Gobel-Software.'),
+    el('p', {}, 'Liest alle beschriebenen Einstellungen und merkt sie sich. Das Lesen verändert nichts. Gruppen, Reihenfolge und Einheiten sind wie in der Gobel-Software.'),
     el('div', {className: 'row'}, el('label', {}, 'Akku', select),
       el('button', {className: 'main', disabled: !addresses.length, onclick: (e) => action(e.target, 'Einstellungen werden gelesen, das dauert bis zu einer halben Minute.', async () => {
         const address = Number(select.value);
-        settings = {address, list: await api('POST', 'settings/' + address)};
+        settings = {address, ...await api('POST', 'settings/' + address)};
         render(true);
-      })}, settings ? 'Neu lesen' : 'Einstellungen lesen'),
-      settings && el('button', {onclick: saveSettings}, 'Als Datei speichern')));
+      })}, has ? 'Neu lesen' : 'Einstellungen lesen'),
+      has && el('button', {onclick: saveSettings}, 'Als Datei speichern')),
+    has ? el('p', {}, el('strong', {}, 'Stand: ' + new Date(settings.read).toLocaleString('de-DE')),
+      settings.stored ? '. Gemerkte Werte. Wurde seitdem etwas am BMS geändert, zum Beispiel mit der Gobel-Software, bitte neu lesen. Auch die Uhr und der Balancing-Zustand sind von damals.' : '') : null);
   const result = settings && settings.result ? el('div', {className: 'setup'}, bmsResult(settings.result)) : null;
-  if (!settings) return [card];
+  if (!has) {
+    if (settings) card.append(settings.error ? el('p', {className: 'alert'}, settings.error) : el('p', {className: 'muted'}, settings.waiting ? 'Warte auf eine Antwort dieses Akkus, dann erscheinen seine gemerkten Werte.' : settings.loading ? '' : 'Die Einstellungen dieses Akkus wurden noch nie gelesen.'));
+    return [result, card].filter(Boolean);
+  }
   // Einen Grund, der für alle Blöcke gilt, nur einmal nennen.
   const locks = new Set(settings.list.filter((s) => s.edits || s.clock || s.locked).map((s) => s.locked || ''));
   const locked = locks.size === 1 ? [...locks][0] : '';
@@ -497,7 +545,7 @@ function bmsEditor(edit) {
           render(true);
           scrollTo(0, 0);
           try {
-            settings = {address, result, list: await api('POST', 'settings/' + address)};
+            settings = {address, result, ...await api('POST', 'settings/' + address)};
           } catch (err) {
             settings = null;
             throw new Error(result.message + ' Die Einstellungen ließen sich danach nicht neu lesen: ' + err.message);
@@ -538,8 +586,8 @@ function bmsEditor(edit) {
 }
 
 function saveSettings() {
-  const lines = settings.list.map((s) => `${s.code}\t${s.name}\t${s.error || s.raw}` +
-    (s.values || []).map((v) => `\n\t\t${v.name}: ${v.value}`).join(''));
+  const lines = ['Gelesen am ' + new Date(settings.read).toLocaleString('de-DE'), ...settings.list.map((s) => `${s.code}\t${s.name}\t${s.error || s.raw}` +
+    (s.values || []).map((v) => `\n\t\t${v.name}: ${v.value}`).join(''))];
   const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type: 'text/plain'}));
   el('a', {href: url, download: `bms-einstellungen-adresse-${settings.address}.txt`}).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1213,7 +1261,14 @@ function render(force) {
   render.job = job.running;
   versionStatus();
   freeStatus();
+  // Diese Seiten brauchen einen Akku, der sich nach dem Start erst melden muss.
+  if (['#einstellungen', '#verlauf'].includes(page) && render.empty && state.packs.length && !force) {
+    render.empty = false;
+    return render(true);
+  }
+  render.empty = !state.packs.length;
   historyStatus();
+  if (page === '#einstellungen' && settings && settings.waiting && !settings.loading) loadSettings(settings.address);
   if ($('sniff-status')) [$('sniff-status').textContent, $('sniff-status').className] = sniffText(state.sniff);
   for (const id of ['influx', 'mqtt']) {
     const e = $(id + '-status');
@@ -1261,7 +1316,7 @@ $('logout').addEventListener('click', (e) => action(e.target, '', async () => {
   render(true);
 }));
 addEventListener('hashchange', () => {
-  draft = access = neey = searchFor = esp = null;
+  draft = access = neey = searchFor = esp = history = settings = null;
   notice('');
   render(true);
   if (location.hash === '#protokoll') refresh().then(() => render(true)).catch(() => {});

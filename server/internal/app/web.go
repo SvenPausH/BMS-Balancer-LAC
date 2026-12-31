@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -72,16 +71,7 @@ func (a *App) Handler() http.Handler {
 		v, err := a.FindNeey(r.Context())
 		reply(w, v, err)
 	})
-	mux.HandleFunc("POST /api/settings/{address}", func(w http.ResponseWriter, r *http.Request) {
-		address, err := strconv.Atoi(r.PathValue("address"))
-		if err != nil || address < 0 || address > 255 {
-			http.Error(w, "Adresse ungültig", http.StatusBadRequest)
-			return
-		}
-		v, err := a.ReadSettings(r.Context(), address)
-		a.describeBMS(address, v)
-		reply(w, v, err)
-	})
+	a.settingsRoutes(mux)
 	a.historyRoutes(mux)
 	a.neeyRoutes(mux)
 	a.neeyLinkRoutes(mux)

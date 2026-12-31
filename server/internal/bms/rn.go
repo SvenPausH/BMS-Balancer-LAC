@@ -405,12 +405,7 @@ func (RN) ReadSettings(ctx context.Context, bus Bus, address int) []Setting {
 			set.Error = err.Error()
 		} else {
 			set.Raw = strings.ToUpper(hex.EncodeToString(data))
-			set.Values = rnDecodeSetting(s.cid2, s.cid3, data)
-			if set.Values == nil {
-				set.Note = "Noch nicht entschlüsselt"
-			} else if s.cid2 == 0xB1 {
-				set.Note = "Zuordnung nach der Protokollbeschreibung, nicht mit der Gobel-Software verglichen"
-			}
+			rnDescribeSetting(&set, s.cid2, s.cid3, data)
 		}
 		out = append(out, set)
 		select {
@@ -419,4 +414,44 @@ func (RN) ReadSettings(ctx context.Context, bus Bus, address int) []Setting {
 		}
 	}
 	return out
+}
+
+func rnDescribeSetting(set *Setting, cid2, cid3 byte, data []byte) {
+	set.Values, set.Note = rnDecodeSetting(cid2, cid3, data), ""
+	if set.Values == nil {
+		set.Note = "Noch nicht entschlüsselt"
+	} else if cid2 == 0xB1 {
+		set.Note = "Zuordnung nach der Protokollbeschreibung, nicht mit der Gobel-Software verglichen"
+	}
+}
+
+// DecodeSettings entschluesselt frueher gelesene Bloecke noch einmal.
+func (RN) DecodeSettings(list []Setting) {
+	for i := range list {
+		for _, s := range rnSettings {
+			if list[i].Code != fmt.Sprintf("%02X/%02X", s.cid2, s.cid3) || list[i].Error != "" {
+				continue
+			}
+			list[i].Name = s.name
+			if data, err := hex.DecodeString(list[i].Raw); err == nil {
+				rnDescribeSetting(&list[i], s.cid2, s.cid3, data)
+			}
+		}
+	}
+}
+
+// Identify liefert die Seriennummer des BMS (C2/06). Davor stehen eine 1 und
+// die Adresse, dahinter Nullen.
+func (RN) Identify(ctx context.Context, bus Bus, address int) (string, error) {
+	data, err := rnQuery(ctx, bus, address, 0xC2, 0x06)
+	if err != nil {
+		return "", err
+	}
+	if len(data) < 2 {
+		return "", errShort
+	}
+	if int(data[1]) != address {
+		return "", fmt.Errorf("Antwort kommt von Adresse %d", data[1])
+	}
+	return string(bytes.Trim(data[2:], "\x00\xff ")), nil
 }

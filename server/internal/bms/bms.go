@@ -66,6 +66,17 @@ type Value struct {
 	Value string `json:"value"`
 }
 
+// Identifier ist ein Treiber, der die Seriennummer eines BMS lesen kann. Leer
+// heisst: Im BMS steht keine.
+type Identifier interface {
+	Identify(ctx context.Context, bus Bus, address int) (string, error)
+}
+
+// SettingsDecoder entschluesselt gespeicherte Rohdaten der Einstellungen.
+type SettingsDecoder interface {
+	DecodeSettings(list []Setting)
+}
+
 // Driver liest ein BMS-Protokoll. Treiber duerfen nur Lesebefehle senden.
 type Driver interface {
 	ID() string
