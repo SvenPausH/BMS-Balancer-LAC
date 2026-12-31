@@ -21,7 +21,7 @@ type Config struct {
 	Gateway           string        `json:"gateway"`             // IP-Adresse oder Name des ESP32
 	GatewayKey        string        `json:"gateway_key"`         // Schluessel fuer die Datenports des ESP32
 	GatewayPaired     bool          `json:"gateway_paired"`      // fest verbunden, der Schluessel ist ausgehandelt
-	SkipFirmwareCheck bool          `json:"skip_firmware_check"` // nicht auf GitHub nach neuer ESP32-Firmware suchen
+	SkipFirmwareCheck bool          `json:"skip_firmware_check"` // nicht auf GitHub nach neuen Versionen suchen
 	Driver            string        `json:"driver"`              // Treiber-Kennung, leer = noch nicht gesucht
 	Addresses         []int         `json:"addresses"`           // abzufragende BMS-Adressen
 	Balancers         []BalancerRef `json:"balancers"`           // Neey-Balancer

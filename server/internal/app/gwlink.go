@@ -304,16 +304,21 @@ const (
 
 var (
 	firmwareFile   = regexp.MustCompile(`^esp32-firmware-(\d+\.\d+\.\d+)\.bin$`)
+	programTag     = regexp.MustCompile(`^v(\d+\.\d+\.\d+)$`)
 	firmwareMarker = regexp.MustCompile(`BMS-GATEWAY-FIRMWARE=(\d+\.\d+\.\d+)\x00`)
 )
 
-// FirmwareState sagt, ob es auf GitHub eine neuere Firmware gibt.
+// FirmwareState sagt, ob es auf GitHub eine neuere Firmware oder ein neueres
+// Go-Programm gibt.
 type FirmwareState struct {
 	Latest  string     `json:"latest"`
 	URL     string     `json:"url"`
 	Newer   bool       `json:"newer"` // neuer als die im ESP32
 	Checked *time.Time `json:"checked"`
 	Error   string     `json:"error"`
+
+	Program      string `json:"program"` // Go-Programm im neuesten Release
+	ProgramNewer bool   `json:"program_newer"`
 
 	sums string
 }
@@ -360,12 +365,14 @@ func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 	return b, err
 }
 
-// CheckFirmware sieht nach, welche Firmware das neueste Release enthaelt.
+// CheckFirmware sieht nach, welches Go-Programm und welche Firmware das neueste
+// Release enthaelt.
 func (a *App) CheckFirmware(ctx context.Context) error {
 	now := time.Now()
 	s := FirmwareState{Checked: &now}
 	b, err := fetch(ctx, a.releaseURL, 4<<20)
 	var release struct {
+		Tag    string `json:"tag_name"`
 		Assets []struct {
 			Name string `json:"name"`
 			URL  string `json:"browser_download_url"`
@@ -373,6 +380,9 @@ func (a *App) CheckFirmware(ctx context.Context) error {
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &release)
+	}
+	if m := programTag.FindStringSubmatch(release.Tag); m != nil {
+		s.Program = m[1]
 	}
 	for _, f := range release.Assets {
 		if m := firmwareFile.FindStringSubmatch(f.Name); m != nil {
@@ -395,12 +405,12 @@ func (a *App) CheckFirmware(ctx context.Context) error {
 func (a *App) runFirmwareCheck(ctx context.Context) {
 	for next := time.Now().Add(10 * time.Second); ctx.Err() == nil; sleep(ctx, 2*time.Second) {
 		cfg := a.config()
-		if a.Demo || cfg.SkipFirmwareCheck || cfg.Gateway == "" || time.Now().Before(next) {
+		if a.Demo || cfg.SkipFirmwareCheck || time.Now().Before(next) {
 			continue
 		}
 		next = time.Now().Add(24 * time.Hour)
 		if err := a.CheckFirmware(ctx); err != nil && ctx.Err() == nil {
-			a.log.local(false, "Suche nach neuer ESP32-Firmware: %v", err)
+			a.log.local(false, "Suche nach neuen Versionen: %v", err)
 			next = time.Now().Add(time.Hour)
 		}
 	}
