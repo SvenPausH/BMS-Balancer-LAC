@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,7 +257,10 @@ func TestHistoryRepeats(t *testing.T) {
 	a.nextPoll = time.Now().Add(time.Hour)
 	read := func(total int, answer func(i, try int) (string, error)) (historyFile, *fakeHistory, error) {
 		f := &fakeHistory{total, map[int]int{}, answer}
-		h, _, _, err := a.readHistory(context.Background(), f, nil, 2, a.generation, true, nil)
+		h, list, _, err := a.readHistory(context.Background(), f, nil, 2, a.generation, true, nil)
+		for _, e := range list {
+			h.Raw = append(h.Raw, e.Raw)
+		}
 		return h, f, err
 	}
 	all := []string{"1", "2", "3", "4", "5", "6"}
@@ -311,5 +315,30 @@ func TestHistoryRepeats(t *testing.T) {
 	})
 	if !errors.Is(err, gateway.ErrTimeout) || h.Missing != historyGiveUp || f.asked[8] != 0 {
 		t.Errorf("stumm: %+v, %v", h, err)
+	}
+}
+
+func TestMergeHistory(t *testing.T) {
+	list := func(keys string) (out []bms.HistoryEntry) {
+		for _, k := range strings.Fields(keys) {
+			out = append(out, bms.HistoryEntry{Key: k})
+		}
+		return out
+	}
+	for _, c := range []struct{ read, stored, want string }{
+		{"1 2 3", "", "1 2 3"},
+		{"1 2 3 4", "3 4 5 6", "1 2 3 4 5 6"},     // neue oben, vom BMS vergessene unten
+		{"1 2 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6"}, // 3 diesmal nicht lesbar
+		{"1 3 4", "2 3 4", "1 2 3 4"},             // der bisher neueste diesmal nicht lesbar
+		{"1 2 3 4", "1 2 5", "1 2 3 4 5"},
+		{"1 2", "3 4", "1 2 3 4"},
+	} {
+		var got []string
+		for _, e := range mergeHistory(list(c.read), list(c.stored)) {
+			got = append(got, e.Key)
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%q + %q: %q", c.read, c.stored, got)
+		}
 	}
 }

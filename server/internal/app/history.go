@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"bmsbalancer/internal/bms"
@@ -31,7 +32,8 @@ type historyFile struct {
 	Missing int       `json:"missing"`
 	Refused int       `json:"refused,omitempty"`
 	Gap     bool      `json:"gap"`
-	Raw     []string  `json:"raw"` // neueste zuerst, wie im BMS
+	Raw     []string  `json:"raw"`     // neueste zuerst, wie im BMS
+	Ordered bool      `json:"ordered"` // vor 0.15.1 konnten nachgelesene Eintraege falsch stehen
 }
 
 // HistoryState zeigt der Oberflaeche, wie weit das Lesen ist.
@@ -107,28 +109,33 @@ func (a *App) updateHistory(ctx context.Context, driver bms.Driver, reader bms.H
 		return err
 	}
 	known := map[string]bool{}
-	keys := make([]string, len(stored.Raw))
-	for i, raw := range stored.Raw {
-		if e, err := reader.DecodeHistory(raw); err == nil {
-			keys[i], known[e.Key] = e.Key, true
+	entries := make([]bms.HistoryEntry, 0, len(stored.Raw))
+	for _, raw := range stored.Raw {
+		e, err := reader.DecodeHistory(raw)
+		if err != nil {
+			e.Raw, e.Key = raw, raw // behalten, auch wenn es nicht lesbar ist
 		}
+		entries = append(entries, e)
+		known[e.Key] = true
+	}
+	if !stored.Ordered {
+		slices.SortStableFunc(entries, func(a, b bms.HistoryEntry) int { return strings.Compare(b.Time, a.Time) })
 	}
 	all = all || stored.Gap || len(known) == 0
 	a.mu.Lock()
 	a.history.All = all
 	a.mu.Unlock()
 
-	next, seen, added, err := a.readHistory(ctx, reader, bus, address, gen, all, known)
+	next, read, added, err := a.readHistory(ctx, reader, bus, address, gen, all, known)
 	if err != nil && added == 0 {
 		return err // nichts Neues, der bisherige Stand gilt weiter
 	}
 	// Bricht das Lesen ab, bevor Bekanntes kam, fehlt dazwischen vielleicht etwas.
 	next.Gap = err != nil || next.Missing > 0
 	next.Read = time.Now()
-	for i, raw := range stored.Raw {
-		if keys[i] == "" || !seen[keys[i]] {
-			next.Raw = append(next.Raw, raw)
-		}
+	next.Ordered = true
+	for _, e := range mergeHistory(read, entries) {
+		next.Raw = append(next.Raw, e.Raw)
 	}
 	if saveErr := saveJSON(path, next); saveErr != nil {
 		return fmt.Errorf("Speichern fehlgeschlagen: %w", saveErr)
@@ -139,10 +146,43 @@ func (a *App) updateHistory(ctx context.Context, driver bms.Driver, reader bms.H
 	return err
 }
 
-// readHistory liest ab dem neuesten Eintrag. seen sind die Schluessel des
-// Gelesenen, added die Zahl der Eintraege, die nicht in known stehen.
-func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms.Bus, address, gen int, all bool, known map[string]bool) (h historyFile, seen map[string]bool, added int, err error) {
-	seen = map[string]bool{}
+// mergeHistory ergaenzt das Gelesene um gespeicherte Eintraege, die diesmal
+// fehlen. Sie bleiben hinter demselben Nachbarn wie bisher, und was das BMS
+// nicht mehr hat, steht am Ende.
+func mergeHistory(read, stored []bms.HistoryEntry) []bms.HistoryEntry {
+	now := map[string]bool{}
+	for _, e := range read {
+		now[e.Key] = true
+	}
+	after := map[string][]bms.HistoryEntry{}
+	var open []bms.HistoryEntry // seit dem letzten gemeinsamen Eintrag
+	first, last := "", ""
+	for _, e := range stored {
+		switch {
+		case !now[e.Key]:
+			open = append(open, e)
+			continue
+		case last == "":
+			first = e.Key
+			after[""] = open
+		default:
+			after[last] = append(after[last], open...)
+		}
+		last, open = e.Key, nil
+	}
+	var out []bms.HistoryEntry
+	for _, e := range read {
+		if e.Key == first {
+			out = append(out, after[""]...)
+		}
+		out = append(append(out, e), after[e.Key]...)
+	}
+	return append(out, open...)
+}
+
+// readHistory liest ab dem neuesten Eintrag. read ist das Gelesene, added die Zahl der Eintraege, die nicht in known stehen.
+func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms.Bus, address, gen int, all bool, known map[string]bool) (h historyFile, read []bms.HistoryEntry, added int, err error) {
+	seen := map[string]bool{}
 	total := 0
 	err = a.onBus(ctx, gen, func() (err error) {
 		total, err = reader.HistoryCount(ctx, bus, address)
@@ -155,17 +195,16 @@ func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms
 		err = errors.New("im BMS ist kein Verlauf gespeichert")
 	}
 	if err != nil {
-		return h, seen, 0, err
+		return h, nil, 0, err
 	}
-	failed, familiar, repeats, last := 0, 0, 0, ""
+	failed, familiar, repeats, last := 0, 0, historyRepeats{}, ""
 	started := time.Now()
 	defer func() {
-		a.log.note(false, "Verlauf von BMS-Adresse %d: %d Einträge in %.0f s gelesen, %d neu, %d Wiederholungen, %d nicht lesbar, %d abgelehnt",
-			address, len(h.Raw), time.Since(started).Seconds(), added, repeats, h.Missing, h.Refused)
+		a.log.note(false, "Verlauf von BMS-Adresse %d: %d Einträge in %.0f s gelesen, %d neu, %d Wiederholungen (%d direkt nach der normalen Abfrage), %d nicht lesbar, %d abgelehnt",
+			address, len(read), time.Since(started).Seconds(), added, repeats.all, repeats.afterPoll, h.Missing, h.Refused)
 	}()
 	for i := 1; i <= total && (all || familiar < historyKnown); i++ {
-		e, again, readErr, err := a.readEntry(ctx, reader, bus, address, gen, i, last)
-		repeats += again
+		e, readErr, err := a.readEntry(ctx, reader, bus, address, gen, i, last, &repeats)
 		if err == nil && readErr != nil {
 			a.log.note(false, "Verlauf von BMS-Adresse %d: Eintrag %d nicht lesbar: %v", address, i, readErr)
 			limit := historyGiveUp
@@ -181,14 +220,14 @@ func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms
 			}
 		}
 		if err != nil {
-			return h, seen, added, err
+			return h, read, added, err
 		}
 		if readErr == nil {
 			failed, last = 0, e.Key
 			// Kommt waehrenddessen ein Eintrag hinzu, rueckt der letzte nach.
 			if !seen[e.Key] {
 				seen[e.Key] = true
-				h.Raw = append(h.Raw, e.Raw)
+				read = append(read, e)
 				if known[e.Key] {
 					familiar++
 				} else {
@@ -201,15 +240,21 @@ func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms
 		a.history.Done, a.history.Total, a.history.Added = i, total, added
 		a.mu.Unlock()
 	}
-	return h, seen, added, nil
+	return h, read, added, nil
 }
+
+// historyRepeats zaehlt Wiederholungen und wie viele davon auf eine Anfrage
+// folgten, die als erste nach der normalen Abfrage kam.
+type historyRepeats struct{ all, afterPoll, polls int }
 
 // readEntry liest Eintrag i und wiederholt das bei Fehlern. Zwischen den
 // Versuchen ist der Bus frei. Die Antwort nennt keine Nummer: Ist sie gleich dem
 // Eintrag davor (last), war es vielleicht dessen verspaetete Antwort.
-func (a *App) readEntry(ctx context.Context, reader bms.HistoryReader, bus bms.Bus, address, gen, i int, last string) (e bms.HistoryEntry, repeats int, readErr, err error) {
-	for doubted := false; ; repeats++ {
+func (a *App) readEntry(ctx context.Context, reader bms.HistoryReader, bus bms.Bus, address, gen, i int, last string, count *historyRepeats) (e bms.HistoryEntry, readErr, err error) {
+	for repeats, doubted := 0, false; ; repeats++ {
+		first := false
 		err = a.onBus(ctx, gen, func() error {
+			first, count.polls = count.polls != a.polls, a.polls
 			e, readErr = reader.HistoryEntry(ctx, bus, address, i)
 			return nil
 		})
@@ -217,18 +262,22 @@ func (a *App) readEntry(ctx context.Context, reader bms.HistoryReader, bus bms.B
 			err = errHistoryStopped
 		}
 		if err != nil {
-			return e, repeats, nil, err
+			return e, nil, err
 		}
 		if readErr == nil {
 			if last == "" || e.Key != last || doubted {
-				return e, repeats, nil, nil
+				return e, nil, nil
 			}
 			doubted = true
 		} else {
 			var refused bms.ReturnError
 			if repeats >= len(historyPauses) || errors.As(readErr, &refused) && repeats > 0 {
-				return e, repeats, readErr, nil
+				return e, readErr, nil
 			}
+		}
+		count.all++
+		if first {
+			count.afterPoll++
 		}
 		sleep(ctx, historyPauses[min(repeats, len(historyPauses)-1)])
 	}
