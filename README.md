@@ -1,8 +1,20 @@
 # BMS-Balancer-LAC
 
-BMS – Balancer Log and Configure: liest Akkus mit dem BMS Refinergy RN150 (RS485,
-auch in Akkus von Gobel Power) und Neey-Balancer (Bluetooth) aus, zeigt alles auf
-einer Weboberfläche und stellt die Balancer ein.
+**Datenlogger für LiFePO4-Akkus mit Refinergy RN150 (RS485, auch in Akkus von Gobel Power)
+und Neey-Balancer (Bluetooth).** Ein ESP32 reicht die Daten durch, ein Go-Programm zeigt
+sie auf einer Weboberfläche, schreibt sie in InfluxDB (für Grafana) und sendet sie per MQTT,
+auf Wunsch auch an Home Assistant. Neey-Balancer stellt es auch ein. Es läuft auf PC und
+Raspberry Pi, mit Docker oder als einzelnes Programm. BMS-Balancer-LAC steht für
+BMS – Balancer Log and Configure.
+
+*English: Self-hosted battery logger for LiFePO4 packs with a Refinergy RN150 BMS (RS485, also
+used in Gobel Power batteries) and Neey active balancers (Bluetooth). An ESP32 acts as the
+gateway, a Go program provides the web UI and sends data to InfluxDB (for Grafana) and MQTT,
+optionally with Home Assistant discovery. Neey balancers can also be configured, every BMS is
+read-only. Drivers for other BMS types are untested on real hardware, see the
+[list](#unterstützte-bms). Web UI and documentation are in German.*
+
+![Weboberfläche mit Ladestand, Strom, Temperaturen und Zellspannungen von zwei simulierten Akkus](docs/bilder/oberflaeche-demo.png)
 
 ```
 RN150 ──RS485──┐
