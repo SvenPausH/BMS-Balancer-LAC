@@ -249,6 +249,9 @@ func (a *App) traceBLE(sent, received []byte, took time.Duration, err error) {
 
 // overhear uebernimmt Messwerte, die ein Akku einem anderen geschickt hat.
 func (a *App) overhear(b []byte) {
+	if a.config().Driver == (bms.PylontechConsole{}).ID() {
+		return // hier haengt nur ein Geraet, dazwischen kommt nur seine Eingabezeile
+	}
 	packs := a.overhearer.Feed(b)
 	if len(packs) == 0 {
 		return
