@@ -264,13 +264,13 @@ function eventsPart() {
 
 const historyMessages = (e) => [...e.faults.map((t) => 'Störung: ' + t), ...e.protections.map((t) => 'Schutz: ' + t), ...e.alarms.map((t) => 'Alarm: ' + t)];
 
-const HISTORY_PAGE = 500;
+const HISTORY_FIRST = 100, HISTORY_MORE = 500; // Zeilen in der Tabelle
 
 // Holt den gemerkten Verlauf vom Programm, das BMS wird dabei nicht gefragt.
 async function loadHistory(change) {
-  const mine = history = {only: false, cells: false, limit: HISTORY_PAGE, data: null, ...history, error: '', loading: true, ...change};
+  const mine = history = {only: false, cells: false, from: '', to: '', limit: HISTORY_FIRST, data: null, ...history, error: '', loading: true, ...change};
   try {
-    mine.data = await api('GET', `history/${mine.address}?limit=${mine.limit}&only=${mine.only ? 1 : 0}`);
+    mine.data = await api('GET', `history/${mine.address}?limit=${mine.limit}&only=${mine.only ? 1 : 0}&from=${mine.from}&to=${mine.to}`);
   } catch (e) {
     mine.data = null;
     mine.error = e.message;
@@ -278,7 +278,7 @@ async function loadHistory(change) {
   mine.loading = false;
   if (history === mine && location.hash === '#verlauf') render(true);
 }
-const historyOf = (address) => loadHistory({address, limit: HISTORY_PAGE, data: null});
+const historyOf = (address) => loadHistory({address, limit: HISTORY_FIRST, data: null});
 
 function viewHistory() {
   const driver = driverInfo(state.config.driver);
@@ -294,17 +294,21 @@ function viewHistory() {
     render(true);
   });
   const has = history && history.data && history.data.read;
-  const daily = check('Einmal am Tag von selbst lesen, bei allen Akkus', {on: state.config.history_daily}, 'on', null, async (on) => {
+  const save = async (change) => {
     try {
-      await api('PUT', 'config', {...state.config, history_daily: on});
-      if (draft) draft.history_daily = on;
+      await api('PUT', 'config', {...state.config, ...change});
+      if (draft) Object.assign(draft, change);
       await refresh();
     } catch (e) {
       notice('Fehler: ' + e.message);
       render(true);
     }
-  });
-  if (state.access.level < 2) daily.querySelector('input').disabled = true;
+  };
+  const locked = state.access.level < 2;
+  const daily = check('Einmal am Tag von selbst lesen, bei allen Akkus', {on: state.config.history_daily}, 'on', null, (on) => save({history_daily: on}));
+  daily.querySelector('input').disabled = locked;
+  const keep = el('label', {}, 'Gelesene Einträge aufbewahren', el('select', {id: 'history-keep', disabled: locked, onchange: (e) => save({history_months: Number(e.target.value)})},
+    [[3, '3 Monate'], [12, '1 Jahr'], [-1, 'für immer']].map(([value, text]) => el('option', {value, selected: state.config.history_months === value}, text))));
   const card = el('section', {className: 'card'}, el('h2', {}, 'Verlauf im BMS'),
     el('p', {}, 'Liest die Einträge, die das BMS selbst gespeichert hat, wie „History records“ in der Gobel-Software. Das verändert nichts im BMS, und die normale Abfrage läuft weiter. Gelesene Einträge merkt sich das Programm, auch wenn das BMS sie längst überschrieben hat.'),
     el('div', {className: 'row'}, el('label', {}, 'Akku', el('select', {disabled: busy, onchange: (e) => historyOf(Number(e.target.value))}, addresses.map((a) =>
@@ -315,7 +319,8 @@ function viewHistory() {
     !busy && has ? el('button', {onclick: (e) => action(e.target, '', saveHistory)}, 'Als CSV speichern') : null),
     el('p', {id: 'history-status', role: 'status'}),
     busy ? el('progress', {id: 'history-progress'}) : null,
-    daily, el('p', {className: 'muted'}, 'Sinnvoll, wenn du einem Problem nachgehst: Das BMS behält nur die letzten 500 Einträge, das können wenige Tage sein. Alle Einträge zu lesen dauert einige Minuten, nur die neuen meist Sekunden.'));
+    daily, el('p', {className: 'muted'}, 'Sinnvoll, wenn du einem Problem nachgehst: Das BMS behält nur die letzten 500 Einträge, das können wenige Tage sein. Alle Einträge zu lesen dauert einige Minuten, nur die neuen meist Sekunden.'),
+    el('div', {className: 'row'}, keep), el('p', {className: 'muted'}, 'Gilt für alle Akkus. Ältere Einträge löscht das Programm beim nächsten Lesen aus seinem Speicher. Was noch im BMS steht, bleibt immer erhalten.'));
   return [el('div', {className: 'setup'}, card), historyTable()].filter(Boolean);
 }
 
@@ -333,10 +338,11 @@ function historyTable() {
   const head = (text, right) => el('th', {className: right ? 'num' : ''}, text);
   const older = data.matches - list.length;
   return el('section', {className: 'card history'}, el('h2', {}, `${packName(history.address)}, zuletzt gelesen ${new Date(data.read).toLocaleString('de-DE')}`),
-    el('p', {className: 'muted'}, `${num(data.total, 0)} Einträge gemerkt, Zeiten laut Uhr im BMS.`),
+    el('p', {className: 'muted'}, `${num(data.total, 0)} Einträge gemerkt, Zeiten laut Uhr im BMS.` + (history.from || history.to ? ` Im gewählten Zeitraum: ${num(data.matches, 0)}${history.only ? ' mit Alarm, Schutz oder Störung' : ''}.` : '')),
     data.gap ? el('p', {className: 'alert'}, (data.missing ? `${data.missing} Einträge ließen sich auch nach mehreren Versuchen nicht lesen.` : 'Das letzte Lesen wurde vorzeitig beendet.') + ' Dazwischen können Einträge fehlen, deshalb liest das Programm beim nächsten Mal alle.') : null,
     data.refused ? el('p', {className: 'muted'}, `${data.refused} Einträge hat das BMS beim letzten Lesen abgelehnt. Die Gründe stehen im Protokoll.`) : null,
-    check('Nur Einträge mit Alarm, Schutz oder Störung', history, 'only', () => loadHistory({limit: HISTORY_PAGE})),
+    historyRange(),
+    check('Nur Einträge mit Alarm, Schutz oder Störung', history, 'only', () => loadHistory({limit: HISTORY_FIRST})),
     check('Alle Zellspannungen zeigen', history, 'cells', () => render(true)),
     list.length ? el('div', {className: 'wide'}, el('table', {},
       el('thead', {}, el('tr', {}, head('Zeit'), head('Meldungen'), head('Spannung (V)', 1), head('Strom (A)', 1), head('Rest (Ah)', 1), head('Voll (Ah)', 1),
@@ -346,8 +352,22 @@ function historyTable() {
         n(e.voltage, 2), n(e.current, 2), n(e.remaining_ah, 1), n(e.full_ah, 1), n(e.max_cell, 3), n(e.min_cell, 3), n((e.max_cell - e.min_cell) * 1000, 0),
         el('td', {}, temps(e.cell_temps)), el('td', {}, temps(e.mos_temps)), el('td', {}, temps(e.ambient_temps)),
         Array.from({length: count}, (_, i) => el('td', {className: 'num'}, e.cells && e.cells[i] !== undefined ? num(e.cells[i], 3) : '–')))))))
-      : el('p', {}, history.only ? 'In keinem Eintrag steht ein Alarm, ein Schutz oder eine Störung.' : 'Keine Einträge.'),
-    older > 0 ? el('div', {className: 'row'}, el('button', {onclick: (e) => action(e.target, '', () => loadHistory({limit: history.limit + HISTORY_PAGE}))}, 'Ältere zeigen'), el('span', {className: 'muted'}, `${num(older, 0)} weitere`)) : null);
+      : el('p', {}, history.only ? 'In keinem Eintrag steht ein Alarm, ein Schutz oder eine Störung.' : history.from || history.to ? 'In diesem Zeitraum gibt es keine Einträge.' : 'Keine Einträge.'),
+    older > 0 ? el('div', {className: 'row'}, el('button', {onclick: (e) => action(e.target, '', () => loadHistory({limit: history.limit + HISTORY_MORE}))}, 'Ältere zeigen'), el('span', {className: 'muted'}, `${num(older, 0)} weitere`)) : null);
+}
+
+// Zeitraum fuer Tabelle und CSV-Datei. Erst der Knopf wendet ihn an, sonst
+// wuerde die Seite schon waehrend des Tippens neu aufgebaut.
+function historyRange() {
+  const pick = history.pick = history.pick || {from: history.from, to: history.to};
+  const show = (from, to) => notice('') || loadHistory({from, to, pick: null, limit: HISTORY_FIRST});
+  return el('form', {className: 'row', onsubmit: (e) => {
+    e.preventDefault();
+    if (pick.from && pick.to && pick.to < pick.from) return notice('Das Datum „bis“ liegt vor „von“.');
+    show(pick.from, pick.to);
+  }}, field('Von', pick, 'from', {type: 'date'}), field('Bis', pick, 'to', {type: 'date'}), el('button', {}, 'Zeitraum anzeigen'),
+  history.from || history.to ? el('button', {type: 'button', onclick: () => show('', '')}, 'Alle anzeigen') : null,
+  el('span', {className: 'muted'}, 'Gilt auch für die CSV-Datei.'));
 }
 
 const historyTime = (e) => e.time.replace(/^(\d{4})-(\d\d)-(\d\d)/, '$3.$2.$1');
@@ -380,7 +400,7 @@ function historyStatus() {
 
 // Trennzeichen und Komma wie in einer deutschen Tabellenkalkulation.
 async function saveHistory() {
-  const {entries} = await api('GET', `history/${history.address}?limit=0`); // alle, auch die nicht gezeigten
+  const {entries} = await api('GET', `history/${history.address}?limit=0&from=${history.from}&to=${history.to}`); // alle im Zeitraum, auch die nicht gezeigten
   const most = (key) => entries.reduce((n, e) => Math.max(n, (e[key] || []).length), 0);
   const groups = [['Zelle', 'cells', 'V', 3], ['Zelltemperatur', 'cell_temps', '°C', 1], ['MOSFET', 'mos_temps', '°C', 1], ['Umgebung', 'ambient_temps', '°C', 1]].map((g) => [...g, most(g[1])]);
   const plain = (v, digits) => v === undefined ? '' : v.toFixed(digits).replace('.', ',');
@@ -392,7 +412,7 @@ async function saveHistory() {
       ...groups.flatMap(([, key, , digits, count]) => Array.from({length: count}, (_, i) => plain((e[key] || [])[i], digits))), e.raw]);
   }
   const url = URL.createObjectURL(new Blob(['\ufeff' + lines.map((l) => l.join(';')).join('\r\n') + '\r\n'], {type: 'text/csv'}));
-  el('a', {href: url, download: `bms-verlauf-adresse-${history.address}.csv`}).click();
+  el('a', {href: url, download: `bms-verlauf-adresse-${history.address}${history.from && '-von-' + history.from}${history.to && '-bis-' + history.to}.csv`}).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
