@@ -5,62 +5,281 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"bmsbalancer/internal/bms"
 )
 
-// History ist ein aus dem BMS gelesener Verlauf, in der Reihenfolge des BMS.
+// History ist der gespeicherte Verlauf eines BMS, neueste Eintraege zuerst.
 type History struct {
-	Read    time.Time          `json:"read"`
+	Read    *time.Time         `json:"read"`    // zuletzt gelesen, null = noch nie
+	Total   int                `json:"total"`   // gespeicherte Eintraege
+	Matches int                `json:"matches"` // davon passend zum Filter
 	Entries []bms.HistoryEntry `json:"entries"`
-	Missing int                `json:"missing"` // nicht lesbare Eintraege
-	Partial bool               `json:"partial"` // vorzeitig beendet
+	Missing int                `json:"missing"` // beim letzten Mal nicht lesbar
+	Gap     bool               `json:"gap"`     // vielleicht fehlen Eintraege dazwischen
+	Waiting bool               `json:"waiting"` // der Akku hat sich noch nicht gemeldet
+}
+
+// historyFile ist derselbe Verlauf auf der Festplatte. Gespeichert sind nur die
+// Rohdaten: Eine neuere Version kann daraus mehr lesen.
+type historyFile struct {
+	Read    time.Time `json:"read"`
+	Missing int       `json:"missing"`
+	Gap     bool      `json:"gap"`
+	Raw     []string  `json:"raw"` // neueste zuerst, wie im BMS
 }
 
 // HistoryState zeigt der Oberflaeche, wie weit das Lesen ist.
 type HistoryState struct {
-	Running bool   `json:"running"`
-	Address int    `json:"address"`
-	Done    int    `json:"done"`
-	Total   int    `json:"total"`
-	Error   string `json:"error"`
+	Running  bool   `json:"running"`
+	Address  int    `json:"address"`
+	Done     int    `json:"done"`
+	Total    int    `json:"total"`
+	All      bool   `json:"all"`   // liest alle Eintraege, nicht nur bis zu den bekannten
+	Added    int    `json:"added"` // davon neu
+	Finished bool   `json:"finished"`
+	Error    string `json:"error"`
 }
 
-// historyGiveUp ist die Zahl der Fehler in Folge, nach der das Lesen endet.
-const historyGiveUp = 5
+const (
+	historyGiveUp = 5 // so viele Fehler in Folge beenden das Lesen
+	historyKnown  = 3 // so viele bekannte Eintraege in Folge heissen: ab hier ist alles da
+	historyDaily  = 24 * time.Hour
+	historyRetry  = time.Hour
+)
 
-// StartHistory liest den Verlauf eines Akkus im Hintergrund.
-func (a *App) StartHistory(address int) error {
+// StartHistory liest den Verlauf eines Akkus im Hintergrund: mit all alle
+// Eintraege, sonst nur die seit dem letzten Mal hinzugekommenen.
+func (a *App) StartHistory(address int, all bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.ready(); err != nil {
 		return err
 	}
-	reader, ok := bms.ByID(a.cfg.Driver).(bms.HistoryReader)
+	driver := bms.ByID(a.cfg.Driver)
+	reader, ok := driver.(bms.HistoryReader)
 	if !ok {
 		return errors.New("für dieses BMS-Protokoll ist noch kein Lesen des Verlaufs eingebaut")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	a.busy, a.historyStop = "Verlauf lesen", cancel
-	a.history = HistoryState{Running: true, Address: address}
+	a.history = HistoryState{Running: true, Address: address, All: all}
 	bus, gen := a.rs485, a.generation
 	go func() {
 		defer cancel()
-		h, err := a.readHistory(ctx, reader, bus, address, gen)
+		err := a.updateHistory(ctx, driver, reader, bus, address, gen, all)
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.busy, a.history.Running = "", false
+		a.busy, a.history.Running, a.history.Finished = "", false, true
 		if err != nil {
 			a.history.Error = err.Error()
 			a.log.note(true, "Verlauf von BMS-Adresse %d: %v", address, err)
 		}
-		if h.Entries != nil && a.generation == gen {
-			a.histories[address] = h
-		}
 	}()
 	return nil
+}
+
+// updateHistory liest und fuehrt das Gelesene mit dem Gespeicherten zusammen.
+func (a *App) updateHistory(ctx context.Context, driver bms.Driver, reader bms.HistoryReader, bus bms.Bus, address, gen int, all bool) error {
+	// Immer neu fragen, damit die Eintraege sicher beim richtigen Akku landen.
+	if err := a.onBus(ctx, gen, func() error { return a.identify(ctx, driver, bus, address, gen) }); err != nil {
+		if ctx.Err() != nil {
+			err = errHistoryStopped
+		}
+		return err
+	}
+	path, err := a.packFile(kindHistory, address)
+	if err != nil {
+		return err
+	}
+	var stored historyFile
+	if err := loadJSON(path, &stored); err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	keys := make([]string, len(stored.Raw))
+	for i, raw := range stored.Raw {
+		if e, err := reader.DecodeHistory(raw); err == nil {
+			keys[i], known[e.Key] = e.Key, true
+		}
+	}
+	all = all || stored.Gap || len(known) == 0
+	a.mu.Lock()
+	a.history.All = all
+	a.mu.Unlock()
+
+	next, seen, added, err := a.readHistory(ctx, reader, bus, address, gen, all, known)
+	if err != nil && added == 0 {
+		return err // nichts Neues, der bisherige Stand gilt weiter
+	}
+	// Bricht das Lesen ab, bevor Bekanntes kam, fehlt dazwischen vielleicht etwas.
+	next.Gap = err != nil || next.Missing > 0
+	next.Read = time.Now()
+	for i, raw := range stored.Raw {
+		if keys[i] == "" || !seen[keys[i]] {
+			next.Raw = append(next.Raw, raw)
+		}
+	}
+	if saveErr := saveJSON(path, next); saveErr != nil {
+		return fmt.Errorf("Speichern fehlgeschlagen: %w", saveErr)
+	}
+	a.mu.Lock()
+	a.historyRead[path] = next.Read
+	a.mu.Unlock()
+	return err
+}
+
+// readHistory liest ab dem neuesten Eintrag. seen sind die Schluessel des
+// Gelesenen, added die Zahl der Eintraege, die nicht in known stehen.
+func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms.Bus, address, gen int, all bool, known map[string]bool) (h historyFile, seen map[string]bool, added int, err error) {
+	seen = map[string]bool{}
+	total := 0
+	err = a.onBus(ctx, gen, func() (err error) {
+		total, err = reader.HistoryCount(ctx, bus, address)
+		return err
+	})
+	if ctx.Err() != nil {
+		err = errHistoryStopped
+	}
+	if err == nil && total == 0 {
+		err = errors.New("im BMS ist kein Verlauf gespeichert")
+	}
+	if err != nil {
+		return h, seen, 0, err
+	}
+	failed, familiar := 0, 0
+	for i := 1; i <= total && (all || familiar < historyKnown); i++ {
+		var e bms.HistoryEntry
+		var readErr error
+		err := a.onBus(ctx, gen, func() error {
+			e, readErr = reader.HistoryEntry(ctx, bus, address, i)
+			return nil
+		})
+		if err == nil && ctx.Err() != nil {
+			err = errHistoryStopped
+		}
+		if err == nil && readErr != nil {
+			h.Missing++
+			if failed++; failed == historyGiveUp {
+				err = fmt.Errorf("%d Einträge nacheinander nicht lesbar, zuletzt Eintrag %d: %w", failed, i, readErr)
+			}
+		}
+		if err != nil {
+			return h, seen, added, err
+		}
+		if readErr == nil {
+			failed = 0
+			// Kommt waehrenddessen ein Eintrag hinzu, rueckt der letzte nach.
+			if !seen[e.Key] {
+				seen[e.Key] = true
+				h.Raw = append(h.Raw, e.Raw)
+				if known[e.Key] {
+					familiar++
+				} else {
+					familiar = 0
+					added++
+				}
+			}
+		}
+		a.mu.Lock()
+		a.history.Done, a.history.Total, a.history.Added = i, total, added
+		a.mu.Unlock()
+	}
+	return h, seen, added, nil
+}
+
+// StoredHistory liefert die neuesten limit Eintraege (0 = alle), mit only nur
+// solche mit Alarm, Schutz oder Stoerung.
+func (a *App) StoredHistory(address, limit int, only bool) (History, error) {
+	out := History{Entries: []bms.HistoryEntry{}}
+	path, err := a.packFile(kindHistory, address)
+	if err != nil {
+		out.Waiting = true
+		return out, nil
+	}
+	reader, ok := bms.ByID(a.config().Driver).(bms.HistoryReader)
+	if !ok {
+		return out, nil
+	}
+	var stored historyFile
+	if err := loadJSON(path, &stored); err != nil || stored.Read.IsZero() {
+		return out, err
+	}
+	out.Read, out.Total, out.Missing, out.Gap = &stored.Read, len(stored.Raw), stored.Missing, stored.Gap
+	for _, raw := range stored.Raw {
+		full := limit > 0 && len(out.Entries) >= limit
+		if full && !only {
+			break
+		}
+		e, err := reader.DecodeHistory(raw)
+		if err != nil || only && len(e.Alarms)+len(e.Protects)+len(e.Faults) == 0 {
+			continue
+		}
+		if out.Matches++; !full {
+			out.Entries = append(out.Entries, e)
+		}
+	}
+	if !only {
+		out.Matches = out.Total
+	}
+	return out, nil
+}
+
+// runHistory liest den Verlauf einmal am Tag von selbst, wenn das an ist.
+func (a *App) runHistory(ctx context.Context) {
+	for ; ctx.Err() == nil; sleep(ctx, 10*time.Second) {
+		a.autoHistory(time.Now())
+	}
+}
+
+// autoHistory beginnt beim ersten Akku, dessen Verlauf an der Reihe ist.
+func (a *App) autoHistory(now time.Time) {
+	a.mu.Lock()
+	var due []int
+	if a.cfg.HistoryDaily && a.ready() == nil {
+		for address := range a.idents {
+			if now.Sub(a.historyAuto[address]) >= historyRetry {
+				due = append(due, address)
+			}
+		}
+	}
+	_, able := bms.ByID(a.cfg.Driver).(bms.HistoryReader)
+	a.mu.Unlock()
+	if !able {
+		return
+	}
+	slices.Sort(due)
+	for _, address := range due {
+		path, err := a.packFile(kindHistory, address)
+		if err != nil {
+			continue
+		}
+		a.mu.Lock()
+		read, cached := a.historyRead[path]
+		a.mu.Unlock()
+		if !cached {
+			var stored historyFile
+			if err := loadJSON(path, &stored); err != nil {
+				a.log.note(true, "Verlauf von BMS-Adresse %d: %v", address, err)
+			}
+			read = stored.Read
+			a.mu.Lock()
+			a.historyRead[path] = read
+			a.mu.Unlock()
+		}
+		if now.Sub(read) < historyDaily {
+			continue
+		}
+		if a.StartHistory(address, false) == nil {
+			a.mu.Lock()
+			a.historyAuto[address] = now
+			a.mu.Unlock()
+		}
+		return
+	}
 }
 
 // onBus fuehrt work aus, sobald der Bus frei ist. Ist die normale Abfrage
@@ -102,57 +321,6 @@ func (a *App) historyAllowed(ctx context.Context, gen int) error {
 	return nil
 }
 
-func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms.Bus, address, gen int) (History, error) {
-	h := History{Read: time.Now()}
-	total := 0
-	err := a.onBus(ctx, gen, func() (err error) {
-		total, err = reader.HistoryCount(ctx, bus, address)
-		return err
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			err = errHistoryStopped
-		}
-		return h, err
-	}
-	if total == 0 {
-		return h, errors.New("im BMS ist kein Verlauf gespeichert")
-	}
-	failed := 0
-	for i := 1; i <= total; i++ {
-		var e bms.HistoryEntry
-		var readErr error
-		err := a.onBus(ctx, gen, func() error {
-			e, readErr = reader.HistoryEntry(ctx, bus, address, i)
-			return nil
-		})
-		if err == nil && ctx.Err() != nil {
-			err = errHistoryStopped
-		}
-		if err == nil && readErr != nil {
-			h.Missing++
-			if failed++; failed == historyGiveUp {
-				err = fmt.Errorf("%d Einträge nacheinander nicht lesbar, zuletzt Eintrag %d: %w", failed, i, readErr)
-			}
-		}
-		if err != nil {
-			h.Partial = true
-			return h, err
-		}
-		if readErr == nil {
-			failed = 0
-			// Kommt waehrenddessen ein Eintrag hinzu, rueckt der letzte nach.
-			if n := len(h.Entries); n == 0 || h.Entries[n-1].Raw != e.Raw {
-				h.Entries = append(h.Entries, e)
-			}
-		}
-		a.mu.Lock()
-		a.history.Done, a.history.Total = i, total
-		a.mu.Unlock()
-	}
-	return h, nil
-}
-
 // StopHistory bricht das Lesen ab; das bisher Gelesene bleibt.
 func (a *App) StopHistory() {
 	a.mu.Lock()
@@ -163,26 +331,30 @@ func (a *App) StopHistory() {
 }
 
 func (a *App) historyRoutes(mux *http.ServeMux) {
-	handle := func(pattern string, work func(address int) (any, error)) {
+	handle := func(pattern string, work func(r *http.Request, address int) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			address, err := strconv.Atoi(r.PathValue("address"))
 			if err != nil || address < 0 || address >= 255 {
 				http.Error(w, "Adresse ungültig", http.StatusBadRequest)
 				return
 			}
-			v, err := work(address)
+			v, err := work(r, address)
 			reply(w, v, err)
 		})
 	}
-	handle("GET /api/history/{address}", func(address int) (any, error) {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		h := a.histories[address]
-		if h.Entries == nil {
-			h.Entries = []bms.HistoryEntry{}
+	handle("GET /api/history/{address}", func(r *http.Request, address int) (any, error) {
+		q := r.URL.Query()
+		limit := 500
+		if q.Has("limit") {
+			var err error
+			if limit, err = strconv.Atoi(q.Get("limit")); err != nil || limit < 0 {
+				return nil, errors.New("Anzahl ungültig")
+			}
 		}
-		return h, nil
+		return a.StoredHistory(address, limit, q.Get("only") == "1")
 	})
-	handle("POST /api/history/{address}", func(address int) (any, error) { return "ok", a.StartHistory(address) })
-	handle("POST /api/history/{address}/stop", func(int) (any, error) { a.StopHistory(); return "ok", nil })
+	handle("POST /api/history/{address}", func(r *http.Request, address int) (any, error) {
+		return "ok", a.StartHistory(address, r.URL.Query().Get("all") == "1")
+	})
+	handle("POST /api/history/{address}/stop", func(*http.Request, int) (any, error) { a.StopHistory(); return "ok", nil })
 }

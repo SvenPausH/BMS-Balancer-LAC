@@ -84,9 +84,9 @@ func TestWholeFlow(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 
-	var list []struct{ Code, Raw, Error string }
-	if code := call(t, h, "POST", "/api/settings/2", "", &list); code != 200 || len(list) != 34 || list[3].Raw == "" {
-		t.Error(code, list)
+	var read SettingsRead
+	if code := call(t, h, "POST", "/api/settings/2", "", &read); code != 200 || len(read.List) != 34 || read.List[3].Raw == "" {
+		t.Error(code, read)
 	}
 
 	// Pausiert muss der Port fuer ein anderes Programm frei sein.

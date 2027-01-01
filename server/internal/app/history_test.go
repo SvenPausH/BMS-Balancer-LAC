@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"net/http"
+	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -46,7 +49,7 @@ func TestHistory(t *testing.T) {
 	waitFor(t, "Ende", func() bool { return !a.Snapshot().History.Running })
 	var got History
 	call(t, h, "GET", "/api/history/2", "", &got)
-	if s := a.Snapshot(); s.History.Error != "" || s.Busy != "" || len(got.Entries) != sim.HistorySize || got.Missing != 0 || got.Partial {
+	if s := a.Snapshot(); s.History.Error != "" || s.Busy != "" || len(got.Entries) != sim.HistorySize || got.Missing != 0 || got.Gap || s.History.Added != sim.HistorySize {
 		t.Fatalf("%+v, %d Eintraege", s.History, len(got.Entries))
 	}
 	if e := got.Entries[1]; len(e.Protects) != 1 || len(e.Cells) != 16 || e.Remaining != 160.6 {
@@ -62,7 +65,7 @@ func TestHistory(t *testing.T) {
 	call(t, h, "POST", "/api/history/1/stop", "", nil)
 	waitFor(t, "Abbruch", func() bool { return !a.Snapshot().History.Running })
 	call(t, h, "GET", "/api/history/1", "", &got)
-	if !got.Partial || len(got.Entries) < 3 || a.Snapshot().History.Error == "" {
+	if !got.Gap || len(got.Entries) < 3 || a.Snapshot().History.Error == "" {
 		t.Errorf("%+v, %d Eintraege", a.Snapshot().History, len(got.Entries))
 	}
 
@@ -74,5 +77,141 @@ func TestHistory(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if s := a.Snapshot(); s.Busy != "" || s.History.Error == "" {
 		t.Errorf("%+v", s.History)
+	}
+}
+
+// Verlauf und Einstellungen ueberstehen einen Neustart und gehoeren zum BMS,
+// nicht zur Adresse.
+func TestStoredPerPack(t *testing.T) {
+	g, err := sim.Start(2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"gateway":"127.0.0.1","driver":"rn","addresses":[1,2],"bms_seconds":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := func() (*App, http.Handler, func()) {
+		a, err := New(path, g.RS485Port, g.BLEPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { a.Run(ctx); close(done) }()
+		return a, a.Handler(), func() { cancel(); <-done; a.rs485.Shutdown(); a.ble.Shutdown() }
+	}
+	stored := func(h http.Handler, address, query string) (out History) {
+		t.Helper()
+		if code := call(t, h, "GET", "/api/history/"+address+query, "", &out); code != 200 {
+			t.Fatal(code)
+		}
+		return out
+	}
+	read := func(a *App, h http.Handler, address, query string) HistoryState {
+		t.Helper()
+		if code := call(t, h, "POST", "/api/history/"+address+query, "", nil); code != 200 {
+			t.Fatal(code)
+		}
+		waitFor(t, "Verlauf", func() bool { return !a.Snapshot().History.Running })
+		return a.Snapshot().History
+	}
+
+	a, h, stop := start()
+	if got := stored(h, "2", ""); !got.Waiting || got.Read != nil {
+		t.Errorf("vor der ersten Antwort: %+v", got)
+	}
+	waitFor(t, "Seriennummern", func() bool { return !stored(h, "1", "").Waiting && !stored(h, "2", "").Waiting })
+	if got := stored(h, "2", ""); got.Read != nil {
+		t.Errorf("nie gelesen: %+v", got)
+	}
+
+	// Ein Abbruch laesst eine Luecke, die das naechste Lesen schliesst.
+	call(t, h, "POST", "/api/history/2", "", nil)
+	waitFor(t, "Fortschritt", func() bool { return a.Snapshot().History.Done > 4 })
+	call(t, h, "POST", "/api/history/2/stop", "", nil)
+	waitFor(t, "Abbruch", func() bool { return !a.Snapshot().History.Running })
+	part := stored(h, "2", "")
+	if s := read(a, h, "2", ""); !part.Gap || !s.All || s.Error != "" || s.Added != sim.HistorySize-part.Total {
+		t.Errorf("%+v nach %d Eintraegen", s, part.Total)
+	}
+	var settings, again SettingsRead
+	if code := call(t, h, "POST", "/api/settings/2", "", &settings); code != 200 {
+		t.Fatal(code)
+	}
+	stop()
+
+	a, h, stop = start()
+	defer func() { stop() }()
+	waitFor(t, "Seriennummern", func() bool { return !stored(h, "2", "").Waiting })
+	if got := stored(h, "2", "?limit=5"); got.Total != sim.HistorySize || len(got.Entries) != 5 || got.Gap {
+		t.Errorf("nach dem Neustart: %+v", got)
+	}
+	if got := stored(h, "2", "?limit=2&only=1"); got.Matches != 6 || len(got.Entries) != 2 {
+		t.Errorf("Filter: %+v", got)
+	}
+	call(t, h, "GET", "/api/settings/2", "", &again)
+	if !again.Read.Equal(settings.Read) || len(again.List) != len(settings.List) {
+		t.Fatalf("Einstellungen nach dem Neustart: %+v", again)
+	}
+	for i := range again.List {
+		x, y := again.List[i], settings.List[i]
+		if x.Raw != y.Raw || !reflect.DeepEqual(x.Values, y.Values) || x.Edits != nil || x.Clock {
+			t.Errorf("%+v statt %+v", x, y)
+		}
+	}
+
+	// Nur neue Eintraege lesen, alte behalten.
+	g.HistoryNew.Store(2)
+	if s := read(a, h, "2", ""); s.Added != 2 || s.Done != 2+historyKnown || s.All {
+		t.Errorf("%+v", s)
+	}
+	got := stored(h, "2", "")
+	if got.Total != sim.HistorySize+2 || got.Gap {
+		t.Errorf("%d Eintraege", got.Total)
+	}
+	for i := 1; i < len(got.Entries); i++ {
+		if got.Entries[i-1].Time <= got.Entries[i].Time {
+			t.Fatalf("Reihenfolge: %s vor %s", got.Entries[i-1].Time, got.Entries[i].Time)
+		}
+	}
+	if s := read(a, h, "2", "?all=1"); s.Added != 0 || s.Done != sim.HistorySize || stored(h, "2", "").Total != got.Total {
+		t.Errorf("%+v", s)
+	}
+
+	// Von selbst nur, wenn eingeschaltet, und dann einmal am Tag.
+	a.autoHistory(time.Now().Add(25 * time.Hour))
+	if a.Snapshot().History.Running {
+		t.Error("ungefragt gelesen")
+	}
+	a.mu.Lock()
+	a.cfg.HistoryDaily = true
+	a.mu.Unlock()
+	a.historyAuto[1] = time.Now().Add(25 * time.Hour) // Akku 1 war gerade dran
+	a.autoHistory(time.Now())
+	if a.Snapshot().History.Running {
+		t.Error("zu frueh gelesen")
+	}
+	a.autoHistory(time.Now().Add(25 * time.Hour))
+	if s := a.Snapshot().History; !s.Running || s.Address != 2 {
+		t.Errorf("%+v", s)
+	}
+	waitFor(t, "Verlauf", func() bool { return !a.Snapshot().History.Running })
+
+	// Vertauschte Akkus: Der Verlauf wandert mit.
+	g.Swapped.Store(3)
+	if s := read(a, h, "1", ""); s.Added != 0 || s.All {
+		t.Errorf("nach dem Tausch: %+v", s)
+	}
+	if got := stored(h, "1", ""); got.Total != sim.HistorySize+2 {
+		t.Errorf("nach dem Tausch: %d Eintraege", got.Total)
+	}
+
+	a.forgetSettings(1)
+	again = SettingsRead{}
+	call(t, h, "GET", "/api/settings/1", "", &again)
+	if again.List != nil {
+		t.Error("nach dem Schreiben nicht verworfen")
 	}
 }

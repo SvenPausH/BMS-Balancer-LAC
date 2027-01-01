@@ -45,10 +45,11 @@ func testWriteBMS(t *testing.T, noisy bool) {
 
 	read := func(address int) map[string]bms.Setting {
 		t.Helper()
-		list, err := a.ReadSettings(ctx, address)
+		read, err := a.ReadSettings(ctx, address)
 		if err != nil {
 			t.Fatal(err)
 		}
+		list := read.List
 		a.describeBMS(address, list)
 		out := map[string]bms.Setting{}
 		for _, s := range list {
@@ -183,10 +184,11 @@ func TestBMSWritesLocked(t *testing.T) {
 			t.Error(code, err)
 		}
 	}
-	list, err := a.ReadSettings(context.Background(), 1)
+	read, err := a.ReadSettings(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
+	list := read.List
 	a.describeBMS(1, list)
 	for _, s := range list {
 		if s.Edits != nil || s.Clock {

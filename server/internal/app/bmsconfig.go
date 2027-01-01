@@ -205,6 +205,9 @@ func (a *App) WriteBMS(ctx context.Context, address int, code, seen string, want
 	err := a.exclusive("BMS-Einstellungen schreiben", func(cfg Config, bus *gateway.RS485) error {
 		wrote := false
 		err := a.writeBMS(ctx, cfg, bus, address, code, seen, want, zone, &result, &wrote)
+		if wrote {
+			a.forgetSettings(address)
+		}
 		if err != nil && !wrote {
 			err = fmt.Errorf("es wurde nichts geschrieben: %w", err)
 		}

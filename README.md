@@ -250,16 +250,29 @@ Unter „Einrichten“:
 
 Unter „BMS-Verlauf“ liest das Programm die Einträge, die das RN150 selbst gespeichert hat
 (bis zu 500), wie „History records“ in der Gobel-Software: Zeit, Spannung, Strom,
-Kapazität, Zellen, Temperaturen, Alarme, Schutz und Störungen. Das dauert einige Minuten,
-die normale Abfrage läuft dabei weiter. Speichern lässt sich der Verlauf als CSV-Datei.
-Der Befehl steht nicht in der Protokollbeschreibung und ist aus der Gobel-Software
-abgelesen. Er liest nur und ist noch an keinem echten BMS getestet.
+Kapazität, Zellen, Temperaturen, Alarme, Schutz und Störungen. Beim ersten Mal dauert das
+einige Minuten, die normale Abfrage läuft dabei weiter. Speichern lässt sich der Verlauf als
+CSV-Datei. Der Befehl steht nicht in der Protokollbeschreibung und ist aus der
+Gobel-Software abgelesen. Er liest nur.
+
+Gelesene Einträge merkt sich das Programm im Ordner `data`, auch wenn das BMS sie längst
+überschrieben hat. „Neue Einträge lesen“ holt nur, was seitdem dazugekommen ist, „Alle neu
+lesen“ geht den ganzen Speicher des BMS durch. Wer einem Problem nachgeht, schaltet auf der
+Seite „Einmal am Tag von selbst lesen“ ein. Ab Werk ist das aus.
 
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
 speichert sie auf Wunsch als Textdatei. Die Seite ist aufgeteilt wie die Gobel-Software
 (RfnBMS Tools 1.01.02), mit denselben Bezeichnungen und Einheiten. Was die Gobel-Software
 nicht zeigt, steht getrennt darunter. „(vermutet)“ heißt: aus Lage und Wert geschlossen,
 nicht belegt. Bytes mit unklarer Bedeutung zeigt es roh an.
+
+Auch die Einstellungen merkt sich das Programm. Nach einem Neustart zeigt es die zuletzt
+gelesenen und dazu, von wann sie sind. Vom BMS liest es sie nur auf Knopfdruck neu.
+
+Verlauf und Einstellungen gehören zur Seriennummer des BMS, nicht zur Adresse. Wird ein BMS
+getauscht oder die Reihenfolge geändert, erscheinen sie weiter beim richtigen Akku. Die
+Dateien heißen `bms-verlauf-….json` und `bms-einstellungen-….json`. Darin stehen auch
+Seriennummern.
 
 ### ESP32 fest verbinden
 

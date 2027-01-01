@@ -14,6 +14,8 @@ type HistoryReader interface {
 	HistoryCount(ctx context.Context, bus Bus, address int) (int, error)
 	// HistoryEntry liest Eintrag index, der erste hat die Nummer 1.
 	HistoryEntry(ctx context.Context, bus Bus, address, index int) (HistoryEntry, error)
+	// DecodeHistory entschluesselt die Rohdaten eines frueher gelesenen Eintrags.
+	DecodeHistory(raw string) (HistoryEntry, error)
 }
 
 // HistoryEntry ist ein Eintrag aus dem Speicher des BMS.
@@ -33,6 +35,8 @@ type HistoryEntry struct {
 	Protects  []string  `json:"protections"`
 	Faults    []string  `json:"faults"`
 	Raw       string    `json:"raw"`
+
+	Key string `json:"-"` // gleich, wenn es derselbe Eintrag ist
 }
 
 // Der Verlauf steht nicht in der Protokollbeschreibung. Befehl und Aufbau sind
@@ -92,6 +96,14 @@ func (RN) HistoryEntry(ctx context.Context, bus Bus, address, index int) (Histor
 	return rnDecodeHistory(data)
 }
 
+func (RN) DecodeHistory(raw string) (HistoryEntry, error) {
+	data, err := hex.DecodeString(raw)
+	if err != nil {
+		return HistoryEntry{}, err
+	}
+	return rnDecodeHistory(data)
+}
+
 func rnDecodeHistory(data []byte) (HistoryEntry, error) {
 	r := &reader{b: data}
 	e := HistoryEntry{Raw: strings.ToUpper(hex.EncodeToString(data))}
@@ -117,6 +129,13 @@ func rnDecodeHistory(data []byte) (HistoryEntry, error) {
 		}
 	}
 	// Dahinter stehen 40 Bytes ("Custom data"), deren Bedeutung unbekannt ist.
+	// Sie, die Adresse und die 2 unbekannten Bytes gehoeren nicht zum Schluessel,
+	// denn ob sie bei jedem Lesen gleich bleiben, ist nicht belegt.
+	if r.err == nil {
+		const unknown = 1 + 4 + 2 + 4 + 4*2 + 8
+		known := data[:len(data)-len(r.b)]
+		e.Key = string(known[1:unknown]) + string(known[unknown+2:])
+	}
 	return e, r.err
 }
 

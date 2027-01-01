@@ -123,8 +123,12 @@ type App struct {
 	neeyFree    time.Time           // bis dahin gehoert Bluetooth der Handy-App
 
 	history     HistoryState
-	histories   map[int]History // zuletzt gelesener Verlauf je Adresse
+	historyRead map[string]time.Time // je Datei: wann zuletzt gelesen
+	historyAuto map[int]time.Time    // je Adresse: letzter Versuch von selbst
 	historyStop context.CancelFunc
+
+	idents     map[int]string    // Seriennummer je Adresse, soweit gelesen
+	identTried map[int]time.Time // letzter Versuch, sie zu lesen
 
 	influxState OutputState
 	mqttState   OutputState
@@ -155,6 +159,7 @@ func New(path string, rs485Port, blePort int) (*App, error) {
 		return nil, err
 	}
 	a := &App{path: path, rs485Port: rs485Port, blePort: blePort, WebPort: gateway.PortWeb, releaseURL: releaseURL, jobPause: 3 * time.Second,
+		historyRead: map[string]time.Time{}, historyAuto: map[int]time.Time{},
 		log: newJournal(filepath.Join(filepath.Dir(path), "protokoll.txt"))}
 	a.log.mirror = a.debug.add
 	a.access = access{cfg: cfg.Access, sessions: map[[32]byte]session{}, failures: map[string]failure{}}
@@ -168,7 +173,7 @@ func (a *App) apply(cfg Config) {
 	// Wurden nur die Ziele geaendert, laeuft die Abfrage ungestoert weiter.
 	before, after := a.cfg, cfg
 	before.Influx, before.MQTT, after.Influx, after.MQTT = InfluxConfig{}, MQTTConfig{}, InfluxConfig{}, MQTTConfig{}
-	before.SkipFirmwareCheck = after.SkipFirmwareCheck
+	before.SkipFirmwareCheck, before.HistoryDaily = after.SkipFirmwareCheck, after.HistoryDaily
 	if a.rs485 != nil && reflect.DeepEqual(before, after) {
 		a.cfg = cfg
 		return
@@ -204,7 +209,7 @@ func (a *App) apply(cfg Config) {
 	}
 	a.cfg = cfg
 	a.packs = map[int]PackState{}
-	a.histories = map[int]History{}
+	a.idents, a.identTried = map[int]string{}, map[int]time.Time{}
 	a.bmsErrors = map[string]string{}
 	a.watches = map[int]*packWatch{}
 	old := a.balancers
@@ -356,7 +361,7 @@ func (a *App) Run(ctx context.Context) {
 			}
 		}()
 	}
-	for _, export := range []func(context.Context){a.runInflux, a.runMQTT, a.runFirmwareCheck} {
+	for _, export := range []func(context.Context){a.runInflux, a.runMQTT, a.runFirmwareCheck, a.runHistory} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -404,6 +409,7 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 	}
 	a.pollGen, a.nextPoll = gen, time.Now().Add(time.Duration(cfg.BMSSeconds)*time.Second)
 	for _, address := range cfg.Addresses {
+		a.identifyNew(ctx, driver, bus, address, gen)
 		if a.overheardFresh(address, cfg.BMSSeconds) {
 			continue
 		}
@@ -421,6 +427,9 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 		key := fmt.Sprint(address)
 		if err != nil {
 			a.bmsErrors[key] = err.Error()
+			// Danach koennte ein anderes BMS an dieser Adresse haengen.
+			delete(a.idents, address)
+			delete(a.identTried, address)
 			a.watch(address).failed(err, time.Now())
 			a.log.note(true, "BMS-Adresse %d: %v", address, err)
 		} else {
@@ -720,21 +729,4 @@ func (a *App) FindNeey(ctx context.Context) ([]gateway.Device, error) {
 		return nil, errors.New("bitte zuerst die Adresse des Gateways speichern")
 	}
 	return ble.Scan(ctx, 8)
-}
-
-// ReadSettings liest alle Einstellungsbloecke eines BMS, ohne etwas zu aendern.
-func (a *App) ReadSettings(ctx context.Context, address int) ([]bms.Setting, error) {
-	var out []bms.Setting
-	err := a.exclusive("Einstellungen lesen", func(cfg Config, bus *gateway.RS485) error {
-		d := bms.ByID(cfg.Driver)
-		if d == nil {
-			return errors.New("noch kein BMS eingerichtet")
-		}
-		out = d.ReadSettings(ctx, bus, address)
-		if out == nil {
-			return errors.New("für dieses BMS-Protokoll ist noch kein Lesen der Einstellungen eingebaut")
-		}
-		return ctx.Err()
-	})
-	return out, err
 }
