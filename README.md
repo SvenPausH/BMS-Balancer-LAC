@@ -453,6 +453,28 @@ eingestellt, braucht es TLS, Port 8883, einen beliebigen Benutzernamen, das dort
 gesetzte Passwort und den Haken für selbst signierte Zertifikate
 ([Quelle](https://community.victronenergy.com/t/cerbo-mqtt-webui-network-security-profile-configuration/34112)).
 
+### Home Assistant
+
+Mit dem Haken „Akkus und Neeys in Home Assistant anlegen“ unter „6. MQTT“ erscheinen
+alle Geräte mit ihren Messwerten von selbst in Home Assistant (MQTT Discovery). Der
+Haken ist normalerweise aus.
+
+1. In Home Assistant die Integration „MQTT“ einrichten. Wer noch keinen Broker hat,
+   nimmt zum Beispiel das Add-on „Mosquitto broker“.
+2. Hier unter „6. MQTT“ denselben Broker eintragen, beide Haken setzen, speichern.
+3. Jeder Akku und jeder Neey steht danach als Gerät unter „Einstellungen“,
+   „Geräte & Dienste“, „MQTT“.
+
+- **Nur Anzeige:** Schalten oder einstellen lässt sich aus Home Assistant nichts.
+- **Vorzeichen:** Beim RN150 sind Strom und Leistung beim Entladen negativ.
+- **Nicht verfügbar:** So zeigt Home Assistant die Werte, wenn das Programm nicht läuft
+  oder ein Gerät einige Minuten nicht antwortet (mindestens 2 Minuten, bei
+  längeren Abständen mehr).
+- **Haken wieder aus:** Die Geräte verschwinden aus Home Assistant. Ist der Broker dabei
+  nicht erreichbar, bleiben sie stehen und lassen sich dort von Hand löschen.
+- Der Anfang der Discovery-Themen muss in Home Assistant auf der Vorgabe
+  `homeassistant` stehen. Das „Thema“ hier darf davon abweichen.
+
 ## 5. Passwortschutz
 
 Ohne Einstellung ist alles offen. Der Schutz hat zwei unabhängige Teile.
