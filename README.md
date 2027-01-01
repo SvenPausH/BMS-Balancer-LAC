@@ -311,6 +311,10 @@ Gelesene Einträge merkt sich das Programm im Ordner `data`, auch wenn das BMS s
 lesen“ geht den ganzen Speicher des BMS durch. Wer einem Problem nachgeht, schaltet auf der
 Seite „Einmal am Tag von selbst lesen“ ein. Ab Werk ist das aus.
 
+Ebenfalls dort steht, wie lange das Programm gelesene Einträge aufbewahrt: 3 Monate, 1 Jahr
+(ab Werk) oder für immer. Ältere löscht es beim nächsten Lesen, aber nie Einträge, die noch
+im BMS stehen. Tabelle und CSV-Datei lassen sich auf einen Zeitraum von/bis einschränken.
+
 Unter „BMS-Einstellungen“ liest das Programm alle Einstellungsblöcke des RN150 und
 speichert sie auf Wunsch als Textdatei. Die Seite ist aufgeteilt wie die Gobel-Software
 (RfnBMS Tools 1.01.02), mit denselben Bezeichnungen und Einheiten. Was die Gobel-Software

@@ -156,6 +156,19 @@ func TestStoredPerPack(t *testing.T) {
 	if got := stored(h, "2", "?limit=2&only=1"); got.Matches != 6 || len(got.Entries) != 2 {
 		t.Errorf("Filter: %+v", got)
 	}
+	days := stored(h, "2", "").Entries
+	day := days[len(days)-1].Time[:10]
+	if got := stored(h, "2", "?limit=1&from="+day+"&to="+day); got.Matches < 1 || len(got.Entries) != 1 || got.Entries[0].Time[:10] != day {
+		t.Errorf("Zeitraum: %+v", got)
+	}
+	if got := stored(h, "2", "?to=2001-01-01"); got.Matches != 0 || got.Total != sim.HistorySize {
+		t.Errorf("leerer Zeitraum: %+v", got)
+	}
+	for _, query := range []string{"?from=gestern", "?from=2027-01-02&to=2027-01-01"} {
+		if code := call(t, h, "GET", "/api/history/2"+query, "", nil); code != 400 {
+			t.Errorf("%s: %d", query, code)
+		}
+	}
 	call(t, h, "GET", "/api/settings/2", "", &again)
 	if !again.Read.Equal(settings.Read) || len(again.List) != len(settings.List) {
 		t.Fatalf("Einstellungen nach dem Neustart: %+v", again)
@@ -315,6 +328,45 @@ func TestHistoryRepeats(t *testing.T) {
 	})
 	if !errors.Is(err, gateway.ErrTimeout) || h.Missing != historyGiveUp || f.asked[8] != 0 {
 		t.Errorf("stumm: %+v, %v", h, err)
+	}
+}
+
+func TestHistoryFilter(t *testing.T) {
+	for _, c := range []struct {
+		from, to string
+		want     bool
+	}{
+		{"", "", true}, {"2027-01-02", "2027-01-02", true}, {"2027-01-02", "", true}, {"", "2027-01-02", true},
+		{"2027-01-03", "", false}, {"", "2027-01-01", false},
+	} {
+		if (historyFilter{from: c.from, to: c.to}).match(bms.HistoryEntry{Time: "2027-01-02 23:59:59"}) != c.want {
+			t.Errorf("%+v", c)
+		}
+	}
+}
+
+func TestTrimHistory(t *testing.T) {
+	now := time.Date(2027, 6, 15, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name          string
+		inBMS, months int
+		times         string
+		want          int
+	}{
+		{"nach 3 Monaten", 1, 3, "2027-06-15 2027-03-16 2027-03-14 2026-01-01", 2},
+		{"nach 1 Jahr", 1, 12, "2027-06-15 2027-03-16 2027-03-14 2026-01-01", 3},
+		{"für immer", 1, -1, "2027-06-15 2001-01-01", 2},
+		{"noch im BMS", 3, 3, "2027-06-15 2026-01-02 2026-01-01 2025-01-01", 3},
+		{"Uhr stand falsch", 1, 3, "2027-06-15 2000-01-01 2027-06-14", 3},
+		{"Uhr ging vor", 1, 3, "2027-06-15 2099-01-01 2026-01-01", 1},
+	} {
+		var list []bms.HistoryEntry
+		for _, day := range strings.Fields(c.times) {
+			list = append(list, bms.HistoryEntry{Time: day + " 00:00:00"})
+		}
+		if got := trimHistory(list, c.inBMS, c.months, now); len(got) != c.want {
+			t.Errorf("%s: %d statt %d", c.name, len(got), c.want)
+		}
 	}
 }
 

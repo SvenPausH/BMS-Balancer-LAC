@@ -175,6 +175,7 @@ func (a *App) apply(cfg Config) {
 	before, after := a.cfg, cfg
 	before.Influx, before.MQTT, after.Influx, after.MQTT = InfluxConfig{}, MQTTConfig{}, InfluxConfig{}, MQTTConfig{}
 	before.SkipFirmwareCheck, before.HistoryDaily = after.SkipFirmwareCheck, after.HistoryDaily
+	before.HistoryMonths = after.HistoryMonths
 	if a.rs485 != nil && reflect.DeepEqual(before, after) {
 		a.cfg = cfg
 		return
