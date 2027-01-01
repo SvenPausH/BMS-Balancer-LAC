@@ -334,7 +334,8 @@ function historyTable() {
   const older = data.matches - list.length;
   return el('section', {className: 'card history'}, el('h2', {}, `${packName(history.address)}, zuletzt gelesen ${new Date(data.read).toLocaleString('de-DE')}`),
     el('p', {className: 'muted'}, `${num(data.total, 0)} Einträge gemerkt, Zeiten laut Uhr im BMS.`),
-    data.gap ? el('p', {className: 'alert'}, (data.missing ? `${data.missing} Einträge ließen sich nicht lesen.` : 'Das letzte Lesen wurde vorzeitig beendet.') + ' Dazwischen können Einträge fehlen, deshalb liest das Programm beim nächsten Mal alle.') : null,
+    data.gap ? el('p', {className: 'alert'}, (data.missing ? `${data.missing} Einträge ließen sich auch nach mehreren Versuchen nicht lesen.` : 'Das letzte Lesen wurde vorzeitig beendet.') + ' Dazwischen können Einträge fehlen, deshalb liest das Programm beim nächsten Mal alle.') : null,
+    data.refused ? el('p', {className: 'muted'}, `${data.refused} Einträge hat das BMS beim letzten Lesen abgelehnt. Die Gründe stehen im Protokoll.`) : null,
     check('Nur Einträge mit Alarm, Schutz oder Störung', history, 'only', () => loadHistory({limit: HISTORY_PAGE})),
     check('Alle Zellspannungen zeigen', history, 'cells', () => render(true)),
     list.length ? el('div', {className: 'wide'}, el('table', {},
