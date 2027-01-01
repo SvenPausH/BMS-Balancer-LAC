@@ -147,7 +147,8 @@ type App struct {
 
 	sniff sniffer
 
-	bmsWrites bool // nur in Tests, siehe errBMSLocked
+	BMSWriteTest int  // Adresse des Akkus fuer den Schreibtest, 0 = keiner
+	bmsWrites    bool // nur in Tests, siehe errBMSLocked
 
 	busMu sync.Mutex // ein ganzer Lesevorgang am RS485
 }

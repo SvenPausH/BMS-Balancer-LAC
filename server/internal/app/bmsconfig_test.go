@@ -200,6 +200,62 @@ func TestBMSWritesLocked(t *testing.T) {
 	}
 }
 
+// Der Schreibtest gibt genau einen Akku frei und dort nur Uhr und SOC-Alarm.
+func TestBMSWriteTest(t *testing.T) {
+	t.Parallel()
+	g, err := sim.Start(2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	a, err := New(filepath.Join(t.TempDir(), "config.json"), g.RS485Port, g.BLEPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.BMSWriteTest = 2
+	if err := a.SetConfig(Config{Gateway: "127.0.0.1", Driver: "rn", Addresses: []int{1, 2}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "Messwerte", func() bool { return a.cellCount(1) == 16 && a.cellCount(2) == 16 })
+	write := func(address int, code string, want map[string]float64) error {
+		t.Helper()
+		read, err := a.ReadSettings(ctx, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range read.List {
+			if s.Code == code {
+				r, err := a.WriteBMS(ctx, address, code, s.Raw, want, time.Local)
+				if err == nil && !r.OK {
+					t.Error(r)
+				}
+				return err
+			}
+		}
+		t.Fatal(code)
+		return nil
+	}
+	if write(1, bms.RNClock, nil) == nil || write(2, bms.RNSOCAlarm, map[string]float64{"Alarm": 6}) == nil || g.Writes.Load() != 0 {
+		t.Fatal("gesperrter Wert geschrieben")
+	}
+	if err := write(2, bms.RNClock, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []float64{6, 5} { // hin und zurueck
+		if err := write(2, bms.RNSOCAlarm, map[string]float64{"Alarm": v}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := g.Writes.Load()
+	if write(2, "C0/01", map[string]float64{"Schutz 1": 3.64}) == nil || write(1, bms.RNClock, nil) == nil || g.Writes.Load() != n {
+		t.Error("Schutzwert oder anderer Akku geschrieben")
+	}
+}
+
 func TestClockOutcome(t *testing.T) {
 	now := time.Now()
 	at := func(d time.Duration) []byte { b, _ := bms.RNClockData(make([]byte, 8), now.Add(d)); return b }

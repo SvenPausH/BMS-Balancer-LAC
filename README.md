@@ -40,7 +40,7 @@ werden an echter Hardware gelesen.
 | 1 | RN150 und Neey lesen und anzeigen | fertig |
 | 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
 | 3 | Neey einstellen | fertig, an echter Hardware bestätigt |
-| 4 | RN150 einstellen | gesperrt, bis der Schreibbefehl je Block bestätigt ist |
+| 4 | RN150 einstellen | gesperrt, Schreibtest an einem Akku vorbereitet (Uhr und SOC-Alarm) |
 | 5 | weitere BMS | nur lesen, mit Beispieldaten geprüft, an keinem echten BMS getestet |
 
 ## Unterstützte BMS
@@ -378,13 +378,17 @@ Programm gerade nicht ab, sieht es auch nichts. Sprünge über eine Lücke von m
 
 ### RN150 einstellen
 
-**Vorerst gesperrt (ab 0.7.1).** Der echte Schreibbefehl der Gobel-Software ist anders
-aufgebaut als in der Protokollbeschreibung. Bis für jeden Block ein Mitschnitt vorliegt,
-schreibt das Programm nichts an das BMS. Version 0.7.0 nicht zum Schreiben benutzen.
-Vorgesehen ist danach dieser Ablauf:
+**Vorerst gesperrt (ab 0.7.1).** Der Schreibbefehl ist anders aufgebaut als in der
+Protokollbeschreibung. Ab 0.16.0 baut ihn das Programm so wie die Gobel-Software. An
+echter Hardware bestätigt ist davon bisher nur das Stellen der Uhr durch die
+Gobel-Software. Version 0.7.0 nicht zum Schreiben benutzen.
 
-Der Schreibbefehl ist nach der Protokollbeschreibung gebaut. Deshalb gibt das Programm
-das Ändern je Akku in drei Stufen frei:
+Für den Test an echter Hardware gibt die Umgebungsvariable `BMS_SCHREIBTEST` genau einen
+Akku frei, und dort nur die Uhr und den SOC-Alarm, zum Beispiel `BMS_SCHREIBTEST: "2"`
+unter `environment:` in der `docker-compose.yml` für den Akku mit Adresse 2. Ohne sie
+schreibt das Programm nichts an das BMS.
+
+Vorgesehen ist die Freigabe je Akku in drei Stufen:
 
 1. **Uhr stellen.** Das ändert keine Schutzwerte.
 2. **SOC-Alarm** (Block „Ladestand niedrig“), sobald die Uhr nachweislich gestellt ist.

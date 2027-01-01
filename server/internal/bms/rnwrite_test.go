@@ -78,8 +78,19 @@ func TestRNWriteRequest(t *testing.T) {
 	if f, skipped, rest := nextFrame(req); f == nil || skipped != 0 || len(rest) != 0 {
 		t.Errorf("%X", req)
 	}
-	if !bytes.HasPrefix(req, block(t, "37451101"+"46C1")) || !bytes.Equal(req[8:17], block(t, "C10EC55C0101060008")) {
+	if !bytes.Equal(req[:len(req)-3], block(t, "3745110146C1400CC10EC55C01060008C5000001")) {
 		t.Errorf("%X", req)
+	}
+	// Mitschnitte der Gobel-Software an zwei RN150, beide vom BMS bestaetigt.
+	for want, at := range map[string]time.Time{
+		"3745110246C3100FC309C55C021A0C1D141022C5000001FB870D": time.Date(2026, 12, 29, 20, 16, 34, 0, time.UTC),
+		"3745110146C3100FC309C55C011A0C1D141126C5000001FB840D": time.Date(2026, 12, 29, 20, 17, 38, 0, time.UTC),
+	} {
+		address := want[7] - '0'
+		data, _ := RNClockData([]byte{1, address, 0, 0, 0, 0, 0, 0}, at)
+		if req, err := rnWriteRequest(int(address), RNClock, data); err != nil || !bytes.Equal(req, block(t, want)) {
+			t.Errorf("%X statt %s, %v", req, want, err)
+		}
 	}
 	for _, code := range []string{"C2/40", "C0/08", "C2/01", "C2/02", "C2/05", "C8/01", "B1/00", ""} {
 		if r, err := rnWriteRequest(1, code, []byte{1, 1, 6, 0, 8}); err == nil {

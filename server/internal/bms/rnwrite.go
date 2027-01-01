@@ -8,13 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
 
-// Schreiben am RN150. Laut Protokollbeschreibung hat C1/xx denselben Datenaufbau
-// wie die Antwort auf C0/xx, C3/xx denselben wie C2/xx. Deshalb wird immer der
+// Schreiben am RN150. C1/xx schreibt den Block, den C0/xx liest, C3/xx den von
+// C2/xx, mit denselben Feldern in derselben Reihenfolge. Deshalb wird immer der
 // ganze gelesene Block zurueckgeschickt und nur das geaenderte Feld ersetzt.
+//
+// Der Rahmen weicht von der Protokollbeschreibung ab: vor den Feldern steht nur
+// die Adresse und dahinter C5 00 00 01 statt einer CRC32. So baut ihn die
+// Gobel-Software 1.01.02_17 fuer alle Bloecke; fuer die Uhr (C3/09) belegen das
+// zwei Mitschnitte mit Bestaetigung des BMS.
 
 // Edit ist ein aenderbarer Wert eines Einstellungsblocks.
 type Edit struct {
@@ -298,7 +304,8 @@ func rnCRC(b []byte) uint32 {
 	return c
 }
 
-// rnWriteRequest baut den Schreibbefehl zum gelesenen Block code.
+// rnWriteRequest baut den Schreibbefehl. data hat den Aufbau des gelesenen
+// Blocks: Anzahl, Adresse, Felder.
 func rnWriteRequest(address int, code string, data []byte) ([]byte, error) {
 	cid2, cid3, err := rnCode(code)
 	if err != nil {
@@ -307,15 +314,15 @@ func rnWriteRequest(address int, code string, data []byte) ([]byte, error) {
 	if rnLimits[code] == nil && code != RNClock {
 		return nil, fmt.Errorf("der Block %s ist zum Schreiben gesperrt", code)
 	}
-	if address < 0 || address > 16 || len(data) < 3 || data[0] != 1 || address != 0 && int(data[1]) != address {
+	if address < 0 || address > 16 || len(data) < 3 || data[0] != 1 || int(data[1]) != address {
 		return nil, errors.New("die Daten gehören nicht zu genau diesem Akku")
 	}
-	info := append([]byte{cid2 + 1, cid3, 0xC5, 0x5C}, data...)
-	l := rnLength(len(info) + 4)
-	f := append([]byte{0x37, 0x45, 0x11, byte(address), 0x46, cid2 + 1, byte(l >> 8), byte(l)}, info...)
-	f = binary.BigEndian.AppendUint32(f, rnCRC(f[4:]))
-	f = binary.BigEndian.AppendUint16(f, rnChecksum(f[2:]))
-	return append(f, 0x0D), nil
+	fields := bytes.Clone(data[2:])
+	if code == RNClock {
+		slices.Reverse(fields) // gelesen Sekunde bis Jahr, geschrieben Jahr bis Sekunde
+	}
+	info := append([]byte{cid2 + 1, cid3, 0xC5, 0x5C, data[1]}, fields...)
+	return rnFrame(address, cid2+1, append(info, 0xC5, 0, 0, 1)), nil
 }
 
 // RNReadBlock liest einen Block und prueft dabei auch die CRC32. Stimmt sie

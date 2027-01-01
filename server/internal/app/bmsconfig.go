@@ -20,20 +20,19 @@ import (
 	"bmsbalancer/internal/gateway"
 )
 
-// Am RN150 wird stufenweise freigegeben, je Akku: Das Schreibformat stammt aus
-// der Protokollbeschreibung. Erst wenn das Stellen der Uhr nachweislich klappt,
-// ist der SOC-Alarm schreibbar, und erst danach sind es die Schutzwerte.
+// Am RN150 wird stufenweise freigegeben, je Akku: Erst wenn das Stellen der Uhr
+// nachweislich klappt, ist der SOC-Alarm schreibbar, und erst danach sind es die
+// Schutzwerte. Beim Schreibtest ist nach dem SOC-Alarm Schluss.
 const (
 	stageClock = iota
 	stageSOC
+	stageTest
 	stageAll
 )
 
-// errBMSLocked: Ein Mitschnitt der Gobel-Software (2026-12-29) zeigt, dass C3/09
-// anders aussieht als hier gebaut: nur die Adresse statt Anzahl und Adresse, die
-// Zeit von Jahr bis Sekunde und C5 00 00 01 statt der CRC32. Damit ist auch der
-// Aufbau der C1-Befehle offen. Ausserdem sprang nach dem Stellen der Uhr der SOC.
-// Schreiben bleibt gesperrt, bis echte Befehle je Block vorliegen.
+// errBMSLocked: Der Aufbau der Schreibbefehle stammt aus der Gobel-Software, am
+// BMS bestaetigt ist bisher nur C3/09 (Uhr). Bis auch C1 an echter Hardware
+// geprueft ist, bleibt Schreiben gesperrt, ausser fuer den Akku BMSWriteTest.
 var errBMSLocked = errors.New("Ändern ist vorerst gesperrt")
 
 const (
@@ -92,7 +91,7 @@ func (a *App) bmsRecords(address int) ([]BMSRecord, error) {
 
 // bmsStage sagt, was an diesem Akku geschrieben werden darf.
 func (a *App) bmsStage(address int) (stage int, err error) {
-	if !a.bmsWrites {
+	if !a.bmsWrites && (a.BMSWriteTest == 0 || address != a.BMSWriteTest) {
 		return 0, errBMSLocked
 	}
 	records, err := a.bmsRecords(address)
@@ -111,15 +110,20 @@ func (a *App) bmsStage(address int) (stage int, err error) {
 			stage = stageAll
 		}
 	}
+	if !a.bmsWrites {
+		stage = min(stage, stageTest)
+	}
 	return stage, nil
 }
 
 func stageAllows(stage int, code string) string {
 	switch {
-	case code == bms.RNClock, stage >= stageAll, stage == stageSOC && code == bms.RNSOCAlarm:
+	case code == bms.RNClock, stage >= stageAll, stage >= stageSOC && code == bms.RNSOCAlarm:
 		return ""
 	case stage == stageClock:
 		return "Änderbar, sobald das Stellen der Uhr geklappt hat"
+	case stage == stageTest:
+		return "Noch gesperrt, der Schreibtest umfasst nur Uhr und SOC-Alarm"
 	}
 	return "Änderbar, sobald das Ändern des SOC-Alarms geklappt hat"
 }
