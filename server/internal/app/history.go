@@ -19,6 +19,7 @@ type History struct {
 	Matches int                `json:"matches"` // davon passend zum Filter
 	Entries []bms.HistoryEntry `json:"entries"`
 	Missing int                `json:"missing"` // beim letzten Mal nicht lesbar
+	Refused int                `json:"refused"` // beim letzten Mal vom BMS abgelehnt
 	Gap     bool               `json:"gap"`     // vielleicht fehlen Eintraege dazwischen
 	Waiting bool               `json:"waiting"` // der Akku hat sich noch nicht gemeldet
 }
@@ -28,6 +29,7 @@ type History struct {
 type historyFile struct {
 	Read    time.Time `json:"read"`
 	Missing int       `json:"missing"`
+	Refused int       `json:"refused,omitempty"`
 	Gap     bool      `json:"gap"`
 	Raw     []string  `json:"raw"` // neueste zuerst, wie im BMS
 }
@@ -45,11 +47,16 @@ type HistoryState struct {
 }
 
 const (
-	historyGiveUp = 5 // so viele Fehler in Folge beenden das Lesen
-	historyKnown  = 3 // so viele bekannte Eintraege in Folge heissen: ab hier ist alles da
+	historyGiveUp = 5  // so viele Eintraege in Folge ohne Antwort beenden das Lesen
+	historyRefuse = 20 // ebenso bei Eintraegen, die das BMS ablehnt
+	historyKnown  = 3  // so viele bekannte Eintraege in Folge heissen: ab hier ist alles da
 	historyDaily  = 24 * time.Hour
 	historyRetry  = time.Hour
 )
+
+// historyPauses liegen vor den Wiederholungen. Antworten bleiben vor allem aus,
+// wenn das WLAN des ESP32 kurz stockt, und kommen dann manchmal verspaetet.
+var historyPauses = []time.Duration{300 * time.Millisecond, time.Second, 3 * time.Second}
 
 // StartHistory liest den Verlauf eines Akkus im Hintergrund: mit all alle
 // Eintraege, sonst nur die seit dem letzten Mal hinzugekommenen.
@@ -150,20 +157,26 @@ func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms
 	if err != nil {
 		return h, seen, 0, err
 	}
-	failed, familiar := 0, 0
+	failed, familiar, repeats, last := 0, 0, 0, ""
+	started := time.Now()
+	defer func() {
+		a.log.note(false, "Verlauf von BMS-Adresse %d: %d Einträge in %.0f s gelesen, %d neu, %d Wiederholungen, %d nicht lesbar, %d abgelehnt",
+			address, len(h.Raw), time.Since(started).Seconds(), added, repeats, h.Missing, h.Refused)
+	}()
 	for i := 1; i <= total && (all || familiar < historyKnown); i++ {
-		var e bms.HistoryEntry
-		var readErr error
-		err := a.onBus(ctx, gen, func() error {
-			e, readErr = reader.HistoryEntry(ctx, bus, address, i)
-			return nil
-		})
-		if err == nil && ctx.Err() != nil {
-			err = errHistoryStopped
-		}
+		e, again, readErr, err := a.readEntry(ctx, reader, bus, address, gen, i, last)
+		repeats += again
 		if err == nil && readErr != nil {
-			h.Missing++
-			if failed++; failed == historyGiveUp {
+			a.log.note(false, "Verlauf von BMS-Adresse %d: Eintrag %d nicht lesbar: %v", address, i, readErr)
+			limit := historyGiveUp
+			var refused bms.ReturnError
+			if errors.As(readErr, &refused) {
+				h.Refused++ // noch einmal alles zu lesen wuerde daran nichts aendern
+				limit = historyRefuse
+			} else {
+				h.Missing++
+			}
+			if failed++; failed >= limit {
 				err = fmt.Errorf("%d Einträge nacheinander nicht lesbar, zuletzt Eintrag %d: %w", failed, i, readErr)
 			}
 		}
@@ -171,7 +184,7 @@ func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms
 			return h, seen, added, err
 		}
 		if readErr == nil {
-			failed = 0
+			failed, last = 0, e.Key
 			// Kommt waehrenddessen ein Eintrag hinzu, rueckt der letzte nach.
 			if !seen[e.Key] {
 				seen[e.Key] = true
@@ -191,6 +204,36 @@ func (a *App) readHistory(ctx context.Context, reader bms.HistoryReader, bus bms
 	return h, seen, added, nil
 }
 
+// readEntry liest Eintrag i und wiederholt das bei Fehlern. Zwischen den
+// Versuchen ist der Bus frei. Die Antwort nennt keine Nummer: Ist sie gleich dem
+// Eintrag davor (last), war es vielleicht dessen verspaetete Antwort.
+func (a *App) readEntry(ctx context.Context, reader bms.HistoryReader, bus bms.Bus, address, gen, i int, last string) (e bms.HistoryEntry, repeats int, readErr, err error) {
+	for doubted := false; ; repeats++ {
+		err = a.onBus(ctx, gen, func() error {
+			e, readErr = reader.HistoryEntry(ctx, bus, address, i)
+			return nil
+		})
+		if ctx.Err() != nil {
+			err = errHistoryStopped
+		}
+		if err != nil {
+			return e, repeats, nil, err
+		}
+		if readErr == nil {
+			if last == "" || e.Key != last || doubted {
+				return e, repeats, nil, nil
+			}
+			doubted = true
+		} else {
+			var refused bms.ReturnError
+			if repeats >= len(historyPauses) || errors.As(readErr, &refused) && repeats > 0 {
+				return e, repeats, readErr, nil
+			}
+		}
+		sleep(ctx, historyPauses[min(repeats, len(historyPauses)-1)])
+	}
+}
+
 // StoredHistory liefert die neuesten limit Eintraege (0 = alle), mit only nur
 // solche mit Alarm, Schutz oder Stoerung.
 func (a *App) StoredHistory(address, limit int, only bool) (History, error) {
@@ -208,7 +251,7 @@ func (a *App) StoredHistory(address, limit int, only bool) (History, error) {
 	if err := loadJSON(path, &stored); err != nil || stored.Read.IsZero() {
 		return out, err
 	}
-	out.Read, out.Total, out.Missing, out.Gap = &stored.Read, len(stored.Raw), stored.Missing, stored.Gap
+	out.Read, out.Total, out.Missing, out.Refused, out.Gap = &stored.Read, len(stored.Raw), stored.Missing, stored.Refused, stored.Gap
 	for _, raw := range stored.Raw {
 		full := limit > 0 && len(out.Entries) >= limit
 		if full && !only {
