@@ -23,6 +23,7 @@ type Config struct {
 	GatewayPaired     bool          `json:"gateway_paired"`      // fest verbunden, der Schluessel ist ausgehandelt
 	SkipFirmwareCheck bool          `json:"skip_firmware_check"` // nicht auf GitHub nach neuen Versionen suchen
 	HistoryDaily      bool          `json:"history_daily"`       // Verlauf im BMS einmal am Tag von selbst lesen
+	HistoryMonths     int           `json:"history_months"`      // so lange bleiben gelesene Eintraege: 3, 12 oder -1 = fuer immer
 	Driver            string        `json:"driver"`              // Treiber-Kennung, leer = noch nicht gesucht
 	Addresses         []int         `json:"addresses"`           // abzufragende BMS-Adressen
 	Balancers         []BalancerRef `json:"balancers"`           // Neey-Balancer
@@ -144,6 +145,9 @@ type PackName struct {
 }
 
 func (c *Config) defaults() {
+	if c.HistoryMonths == 0 {
+		c.HistoryMonths = 12
+	}
 	if c.BMSSeconds == 0 {
 		c.BMSSeconds = 5
 	}
@@ -212,6 +216,9 @@ func (c *Config) validate() error {
 	}
 	if c.BMSSeconds < 1 || c.BMSSeconds > 3600 || c.NeeySeconds < 5 || c.NeeySeconds > 3600 {
 		return errors.New("Abfrageabstand: BMS 1 bis 3600 s, Neey 5 bis 3600 s")
+	}
+	if c.HistoryMonths != 3 && c.HistoryMonths != 12 && c.HistoryMonths != -1 {
+		return errors.New("Aufbewahrung des Verlaufs: 3 Monate, 12 Monate oder -1 für immer")
 	}
 	if c.RS485TimeoMS < 100 || c.RS485TimeoMS > 10000 {
 		return errors.New("Wartezeit RS485: 100 bis 10000 ms")

@@ -134,7 +134,12 @@ func (a *App) updateHistory(ctx context.Context, driver bms.Driver, reader bms.H
 	next.Gap = err != nil || next.Missing > 0
 	next.Read = time.Now()
 	next.Ordered = true
-	for _, e := range mergeHistory(read, entries) {
+	a.mu.Lock()
+	inBMS, months := a.history.Total, a.cfg.HistoryMonths
+	a.mu.Unlock()
+	merged := mergeHistory(read, entries)
+	kept := trimHistory(merged, inBMS, months, next.Read)
+	for _, e := range kept {
 		next.Raw = append(next.Raw, e.Raw)
 	}
 	if saveErr := saveJSON(path, next); saveErr != nil {
@@ -143,7 +148,27 @@ func (a *App) updateHistory(ctx context.Context, driver bms.Driver, reader bms.H
 	a.mu.Lock()
 	a.historyRead[path] = next.Read
 	a.mu.Unlock()
+	if n := len(merged) - len(kept); n > 0 {
+		a.log.note(false, "Verlauf von BMS-Adresse %d: %d Einträge älter als %d Monate gelöscht", address, n, months)
+	}
 	return err
+}
+
+// trimHistory entfernt am Ende die Eintraege, die aelter als months Monate sind.
+// Was noch im BMS steht (die ersten inBMS), bleibt immer, sonst gaelte es beim
+// naechsten Lesen als neu. Die Uhr im BMS kann falsch gehen: Ein einzelner alter
+// Eintrag zwischen neueren bleibt, und einer aus der Zukunft haelt nichts auf.
+func trimHistory(list []bms.HistoryEntry, inBMS, months int, now time.Time) []bms.HistoryEntry {
+	if months <= 0 {
+		return list
+	}
+	const layout = "2006-01-02 15:04:05"
+	oldest, newest := now.AddDate(0, -months, 0).Format(layout), now.AddDate(0, 0, 1).Format(layout)
+	n := len(list)
+	for n > inBMS && (list[n-1].Time < oldest || list[n-1].Time > newest) {
+		n--
+	}
+	return list[:n]
 }
 
 // mergeHistory ergaenzt das Gelesene um gespeicherte Eintraege, die diesmal
@@ -283,9 +308,31 @@ func (a *App) readEntry(ctx context.Context, reader bms.HistoryReader, bus bms.B
 	}
 }
 
-// StoredHistory liefert die neuesten limit Eintraege (0 = alle), mit only nur
-// solche mit Alarm, Schutz oder Stoerung.
-func (a *App) StoredHistory(address, limit int, only bool) (History, error) {
+// historyFilter waehlt gespeicherte Eintraege aus.
+type historyFilter struct {
+	only     bool   // nur mit Alarm, Schutz oder Stoerung
+	from, to string // Tage wie 2027-01-31 laut Uhr im BMS, beide eingeschlossen, leer = offen
+}
+
+func (f historyFilter) validate() error {
+	for _, day := range []string{f.from, f.to} {
+		if _, err := time.Parse(time.DateOnly, day); day != "" && err != nil {
+			return errors.New("ungültiges Datum")
+		}
+	}
+	if f.from != "" && f.to != "" && f.to < f.from {
+		return errors.New("das Datum „bis“ liegt vor „von“")
+	}
+	return nil
+}
+
+func (f historyFilter) match(e bms.HistoryEntry) bool {
+	day := e.Time[:min(len(e.Time), len(time.DateOnly))]
+	return (!f.only || len(e.Alarms)+len(e.Protects)+len(e.Faults) > 0) && day >= f.from && (f.to == "" || day <= f.to)
+}
+
+// StoredHistory liefert die neuesten limit Eintraege (0 = alle), die zum Filter passen.
+func (a *App) StoredHistory(address, limit int, filter historyFilter) (History, error) {
 	out := History{Entries: []bms.HistoryEntry{}}
 	path, err := a.packFile(kindHistory, address)
 	if err != nil {
@@ -303,18 +350,18 @@ func (a *App) StoredHistory(address, limit int, only bool) (History, error) {
 	out.Read, out.Total, out.Missing, out.Refused, out.Gap = &stored.Read, len(stored.Raw), stored.Missing, stored.Refused, stored.Gap
 	for _, raw := range stored.Raw {
 		full := limit > 0 && len(out.Entries) >= limit
-		if full && !only {
+		if full && filter == (historyFilter{}) {
 			break
 		}
 		e, err := reader.DecodeHistory(raw)
-		if err != nil || only && len(e.Alarms)+len(e.Protects)+len(e.Faults) == 0 {
+		if err != nil || !filter.match(e) {
 			continue
 		}
 		if out.Matches++; !full {
 			out.Entries = append(out.Entries, e)
 		}
 	}
-	if !only {
+	if filter == (historyFilter{}) {
 		out.Matches = out.Total
 	}
 	return out, nil
@@ -443,7 +490,11 @@ func (a *App) historyRoutes(mux *http.ServeMux) {
 				return nil, errors.New("Anzahl ungültig")
 			}
 		}
-		return a.StoredHistory(address, limit, q.Get("only") == "1")
+		filter := historyFilter{q.Get("only") == "1", q.Get("from"), q.Get("to")}
+		if err := filter.validate(); err != nil {
+			return nil, err
+		}
+		return a.StoredHistory(address, limit, filter)
 	})
 	handle("POST /api/history/{address}", func(r *http.Request, address int) (any, error) {
 		return "ok", a.StartHistory(address, r.URL.Query().Get("all") == "1")
