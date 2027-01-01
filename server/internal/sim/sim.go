@@ -31,6 +31,7 @@ type Gateway struct {
 	First              int          // BMS-Adresse des ersten Akkus
 	Writes             atomic.Int32 // Anfragen, die kein bekannter Lesebefehl sind
 	Noisy              atomic.Bool  // Akkus reden wie am echten Bus dazwischen
+	HistoryLost        atomic.Int32 // jede wievielte Antwort zum Verlauf verloren geht, 0 = keine
 	HistoryNew         atomic.Int32 // so viele Eintraege kamen seit dem Start zum Verlauf hinzu
 	Swapped            atomic.Int32 // vertauscht die Akkus: mit 3 tauschen Adresse 1 und 2
 	NeeyFault          atomic.Int32 // 1: quittiert, speichert aber nicht; 2: antwortet beim Schreiben nicht; 3: trennt nach dem ersten Schreiben
@@ -208,6 +209,10 @@ func (g *Gateway) serveRS485(c net.Conn) {
 			info, rtn = g.answer(int(addr), cid2, cid3)
 			if cid2 == 0xB8 {
 				info, rtn = g.historyAnswer(int(addr), cid3, rest[:n])
+				if lost := int(g.HistoryLost.Load()); lost > 0 && count%lost == 0 {
+					bus.Unlock()
+					continue
+				}
 			}
 		}
 		resp := rnResponse(addr, rtn, info)

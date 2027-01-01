@@ -2,13 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"bmsbalancer/internal/bms"
+	"bmsbalancer/internal/gateway"
 	"bmsbalancer/internal/sim"
 )
 
@@ -176,9 +181,15 @@ func TestStoredPerPack(t *testing.T) {
 			t.Fatalf("Reihenfolge: %s vor %s", got.Entries[i-1].Time, got.Entries[i].Time)
 		}
 	}
+	g.HistoryLost.Store(20) // einzelne Antworten bleiben aus
 	if s := read(a, h, "2", "?all=1"); s.Added != 0 || s.Done != sim.HistorySize || stored(h, "2", "").Total != got.Total {
 		t.Errorf("%+v", s)
 	}
+
+	if got := stored(h, "2", ""); got.Missing != 0 || got.Gap {
+		t.Errorf("trotz Wiederholung: %+v", got.Missing)
+	}
+	g.HistoryLost.Store(0)
 
 	// Von selbst nur, wenn eingeschaltet, und dann einmal am Tag.
 	a.autoHistory(time.Now().Add(25 * time.Hour))
@@ -213,5 +224,121 @@ func TestStoredPerPack(t *testing.T) {
 	call(t, h, "GET", "/api/settings/1", "", &again)
 	if again.List != nil {
 		t.Error("nach dem Schreiben nicht verworfen")
+	}
+}
+
+// fakeHistory liefert Eintrag i als Schluessel "i", ausser answer bestimmt etwas anderes.
+type fakeHistory struct {
+	total  int
+	asked  map[int]int
+	answer func(i, try int) (key string, err error)
+}
+
+func (f *fakeHistory) HistoryCount(context.Context, bms.Bus, int) (int, error) { return f.total, nil }
+func (f *fakeHistory) DecodeHistory(raw string) (bms.HistoryEntry, error) {
+	return bms.HistoryEntry{Raw: raw, Key: raw}, nil
+}
+func (f *fakeHistory) HistoryEntry(_ context.Context, _ bms.Bus, _, i int) (bms.HistoryEntry, error) {
+	f.asked[i]++
+	key, err := f.answer(i, f.asked[i])
+	if key == "" {
+		key = fmt.Sprint(i)
+	}
+	return bms.HistoryEntry{Raw: key, Key: key}, err
+}
+
+func TestHistoryRepeats(t *testing.T) {
+	defer func(old []time.Duration) { historyPauses = old }(historyPauses)
+	historyPauses = []time.Duration{0, 0, 0}
+	a, err := New(filepath.Join(t.TempDir(), "config.json"), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.nextPoll = time.Now().Add(time.Hour)
+	read := func(total int, answer func(i, try int) (string, error)) (historyFile, *fakeHistory, error) {
+		f := &fakeHistory{total, map[int]int{}, answer}
+		h, list, _, err := a.readHistory(context.Background(), f, nil, 2, a.generation, true, nil)
+		for _, e := range list {
+			h.Raw = append(h.Raw, e.Raw)
+		}
+		return h, f, err
+	}
+	all := []string{"1", "2", "3", "4", "5", "6"}
+
+	h, _, err := read(6, func(i, try int) (string, error) {
+		if i == 3 && try < 4 || i == 5 && try < 2 {
+			return "", gateway.ErrTimeout
+		}
+		return "", nil
+	})
+	if err != nil || h.Missing != 0 || !reflect.DeepEqual(h.Raw, all) {
+		t.Errorf("ausgebliebene Antworten: %+v, %v", h, err)
+	}
+
+	// Die Antwort auf 3 kommt verspaetet und wirkt wie die auf 4.
+	h, _, err = read(6, func(i, try int) (string, error) {
+		if i == 4 && try == 1 {
+			return "3", nil
+		}
+		return "", nil
+	})
+	if err != nil || !reflect.DeepEqual(h.Raw, all) {
+		t.Errorf("verspaetete Antwort: %+v, %v", h, err)
+	}
+
+	// Kommt ein Eintrag hinzu, ist die Wiederholung echt.
+	h, _, err = read(6, func(i, _ int) (string, error) {
+		if i >= 4 {
+			return fmt.Sprint(i - 1), nil
+		}
+		return "", nil
+	})
+	if err != nil || !reflect.DeepEqual(h.Raw, all[:5]) {
+		t.Errorf("neuer Eintrag: %+v, %v", h, err)
+	}
+
+	h, f, err := read(6, func(i, _ int) (string, error) {
+		if i == 2 {
+			return "", bms.RNInvalidData
+		}
+		return "", nil
+	})
+	if err != nil || h.Missing != 0 || h.Refused != 1 || len(h.Raw) != 5 || f.asked[2] != 2 {
+		t.Errorf("abgelehnt: %+v, %v, %v", h, f.asked, err)
+	}
+
+	h, f, err = read(100, func(i, _ int) (string, error) {
+		if i > 2 {
+			return "", gateway.ErrTimeout
+		}
+		return "", nil
+	})
+	if !errors.Is(err, gateway.ErrTimeout) || h.Missing != historyGiveUp || f.asked[8] != 0 {
+		t.Errorf("stumm: %+v, %v", h, err)
+	}
+}
+
+func TestMergeHistory(t *testing.T) {
+	list := func(keys string) (out []bms.HistoryEntry) {
+		for _, k := range strings.Fields(keys) {
+			out = append(out, bms.HistoryEntry{Key: k})
+		}
+		return out
+	}
+	for _, c := range []struct{ read, stored, want string }{
+		{"1 2 3", "", "1 2 3"},
+		{"1 2 3 4", "3 4 5 6", "1 2 3 4 5 6"},     // neue oben, vom BMS vergessene unten
+		{"1 2 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6"}, // 3 diesmal nicht lesbar
+		{"1 3 4", "2 3 4", "1 2 3 4"},             // der bisher neueste diesmal nicht lesbar
+		{"1 2 3 4", "1 2 5", "1 2 3 4 5"},
+		{"1 2", "3 4", "1 2 3 4"},
+	} {
+		var got []string
+		for _, e := range mergeHistory(list(c.read), list(c.stored)) {
+			got = append(got, e.Key)
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%q + %q: %q", c.read, c.stored, got)
+		}
 	}
 }

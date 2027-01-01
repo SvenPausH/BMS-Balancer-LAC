@@ -141,6 +141,7 @@ type App struct {
 	nextPoll    time.Time // nur von pollBMS benutzt, wie die beiden folgenden
 	pollGen     int
 	nextSummary time.Time
+	polls       int // Zahl der normalen Abfragen, geschuetzt durch busMu
 
 	events  []BMSEvent         // neueste zuerst
 	watches map[int]*packWatch // je Adresse
@@ -411,6 +412,7 @@ func (a *App) pollBMS(ctx context.Context) time.Duration {
 		})
 		return 0
 	}
+	a.polls++
 	a.pollGen, a.nextPoll = gen, time.Now().Add(time.Duration(cfg.BMSSeconds)*time.Second)
 	for _, address := range cfg.Addresses {
 		a.identifyNew(ctx, driver, bus, address, gen)
