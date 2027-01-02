@@ -615,13 +615,28 @@ func (a *App) gatewayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateway/firmware/install", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, "ok", a.UpdateFirmware(nil))
 	})
-	mux.HandleFunc("POST /api/gateway/firmware/upload", func(w http.ResponseWriter, r *http.Request) {
+	file := func(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 		var b bytes.Buffer
 		if _, err := b.ReadFrom(http.MaxBytesReader(w, r.Body, 8<<20)); err != nil || b.Len() == 0 {
-			reply(w, nil, errors.New("die Datei ließ sich nicht lesen"))
-			return
+			return nil, errors.New("die Datei ließ sich nicht lesen")
 		}
-		reply(w, "ok", a.UpdateFirmware(b.Bytes()))
+		return b.Bytes(), nil
+	}
+	// Prueft nur und nennt die Version, damit die Oberflaeche nachfragen kann.
+	mux.HandleFunc("POST /api/gateway/firmware/inspect", func(w http.ResponseWriter, r *http.Request) {
+		var version string
+		b, err := file(w, r)
+		if err == nil {
+			version, err = inspectFirmware(b)
+		}
+		reply(w, map[string]string{"version": version}, err)
+	})
+	mux.HandleFunc("POST /api/gateway/firmware/upload", func(w http.ResponseWriter, r *http.Request) {
+		b, err := file(w, r)
+		if err == nil {
+			err = a.UpdateFirmware(b)
+		}
+		reply(w, "ok", err)
 	})
 	// Kommt vom ESP32 selbst, der sich mit dem Schluessel ausweist.
 	mux.HandleFunc("POST /api/gateway/hello", func(w http.ResponseWriter, r *http.Request) {
