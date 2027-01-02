@@ -353,6 +353,9 @@ func (a *App) snapshot() State {
 // Run fragt alle Geraete ab, bis ctx endet.
 func (a *App) Run(ctx context.Context) {
 	a.log.note(false, "Programm %s gestartet", a.Version)
+	if a.BMSWriteTest != 0 {
+		a.log.note(false, "Schreibtest für BMS-Adresse %d eingeschaltet", a.BMSWriteTest)
+	}
 	var wg sync.WaitGroup
 	for _, loop := range []func(context.Context) time.Duration{a.pollBMS, a.pollNeey} {
 		wg.Add(1)
