@@ -30,9 +30,9 @@ const (
 	stageAll
 )
 
-// errBMSLocked: Der Aufbau der Schreibbefehle stammt aus der Gobel-Software, am
-// BMS bestaetigt ist bisher nur C3/09 (Uhr). Bis auch C1 an echter Hardware
-// geprueft ist, bleibt Schreiben gesperrt, ausser fuer den Akku BMSWriteTest.
+// errBMSLocked: Mitschnitte der Gobel-Software bestaetigen den Aufbau von C3/09
+// (Uhr) und C1/0E (SOC-Alarm) am echten BMS. Bis auch dieses Programm dort
+// geschrieben hat, bleibt Schreiben gesperrt, ausser fuer den Akku BMSWriteTest.
 var errBMSLocked = errors.New("Ändern ist vorerst gesperrt")
 
 const (
@@ -286,15 +286,25 @@ func (a *App) writeBMS(ctx context.Context, cfg Config, bus *gateway.RS485, addr
 		}
 		*wrote = true
 		writeErr = bms.RNWriteBlock(ctx, gateway.Once{RS485: bus}, address, code, next)
-		time.Sleep(300 * time.Millisecond)
-		if actual, readErr = readBlock(ctx, bus, address, code); readErr != nil {
-			outcome = resultUnknown
-			break
+		// Wie schnell ein bestaetigter Wert lesbar ist, ist nicht bekannt. Steht
+		// noch der alte da, wird deshalb mehrmals nachgelesen.
+		for _, wait := range []time.Duration{300 * time.Millisecond, time.Second, 2 * time.Second, 3 * time.Second} {
+			time.Sleep(wait)
+			if actual, readErr = readBlock(ctx, bus, address, code); readErr != nil {
+				outcome = resultUnknown
+				break
+			}
+			if clock {
+				outcome = clockOutcome(oldClock, readAt, actual, zone, writeErr == nil)
+			} else {
+				outcome = blockOutcome(old, next, actual)
+			}
+			if outcome != resultUnchanged || writeErr != nil {
+				break
+			}
 		}
-		if clock {
-			outcome = clockOutcome(oldClock, readAt, actual, zone, writeErr == nil)
-		} else {
-			outcome = blockOutcome(old, next, actual)
+		if readErr != nil {
+			break
 		}
 		// Nur wenn der Befehl wohl verloren ging, ein zweites Mal senden.
 		if outcome != resultUnchanged || writeErr == nil {

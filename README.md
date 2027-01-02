@@ -383,9 +383,10 @@ Programm gerade nicht ab, sieht es auch nichts. Sprünge über eine Lücke von m
 ### RN150 einstellen
 
 **Vorerst gesperrt (ab 0.7.1).** Der Schreibbefehl ist anders aufgebaut als in der
-Protokollbeschreibung. Ab 0.16.0 baut ihn das Programm so wie die Gobel-Software. An
-echter Hardware bestätigt ist davon bisher nur das Stellen der Uhr durch die
-Gobel-Software. Version 0.7.0 nicht zum Schreiben benutzen.
+Protokollbeschreibung. Ab 0.16.0 baut ihn das Programm so wie die Gobel-Software. Für
+die Uhr und den SOC-Alarm stimmt er mit Mitschnitten der Gobel-Software überein, die ein
+echtes RN150 bestätigt hat. Dieses Programm selbst hat noch an kein echtes BMS
+geschrieben. Version 0.7.0 nicht zum Schreiben benutzen.
 
 Für den Test an echter Hardware gibt die Umgebungsvariable `BMS_SCHREIBTEST` genau einen
 Akku frei, und dort nur die Uhr und den SOC-Alarm, zum Beispiel `BMS_SCHREIBTEST: "2"`

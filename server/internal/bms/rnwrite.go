@@ -19,8 +19,8 @@ import (
 //
 // Der Rahmen weicht von der Protokollbeschreibung ab: vor den Feldern steht nur
 // die Adresse und dahinter C5 00 00 01 statt einer CRC32. So baut ihn die
-// Gobel-Software 1.01.02_17 fuer alle Bloecke; fuer die Uhr (C3/09) belegen das
-// zwei Mitschnitte mit Bestaetigung des BMS.
+// Gobel-Software 1.01.02_17 fuer alle Bloecke; fuer die Uhr (C3/09) und den
+// SOC-Alarm (C1/0E) belegen das Mitschnitte mit Bestaetigung des BMS.
 
 // Edit ist ein aenderbarer Wert eines Einstellungsblocks.
 type Edit struct {

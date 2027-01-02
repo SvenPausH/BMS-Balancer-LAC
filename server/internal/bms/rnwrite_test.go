@@ -2,7 +2,9 @@ package bms
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
+	"errors"
 	"testing"
 	"time"
 )
@@ -115,5 +117,45 @@ func TestRNClock(t *testing.T) {
 	}
 	if _, ok := RNClockTime([]byte{1, 1, 0, 0, 0, 31, 2, 26}, time.UTC); ok {
 		t.Error("31. Februar")
+	}
+}
+
+type replayBus struct{ sent, reply []byte }
+
+func (b *replayBus) Query(_ context.Context, req []byte, extract func([]byte) []byte) ([]byte, error) {
+	b.sent = bytes.Clone(req)
+	if f := extract(b.reply); f != nil {
+		return f, nil
+	}
+	return nil, errors.New("keine Antwort")
+}
+
+// Mitschnitt vom 2027-01-02: Die Gobel-Software stellt den SOC-Alarm eines RN150
+// von 6 auf 5 % und zurueck, das BMS bestaetigt beides.
+func TestRNWriteSOCAlarm(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		read, write string
+		want        float64
+	}{
+		{"374511024600300DC00EC55C010206000842E18027FBA00D", "3745110246C1400CC10EC55C02050008C5000001FBD50D", 5},
+		{"374511024600300DC00EC55C010205000893183814FC740D", "3745110246C1400CC10EC55C02060008C5000001FBD40D", 6},
+	} {
+		bus := &replayBus{reply: block(t, c.read)}
+		old, err := RNReadBlock(ctx, bus, 2, RNSOCAlarm)
+		if err != nil || !bytes.Equal(bus.sent, block(t, "3745110246C0C004C00EC55CFC340D")) {
+			t.Fatalf("%X %v", bus.sent, err)
+		}
+		data, err := RNChange(RNSOCAlarm, old, 16, map[string]float64{"Alarm": c.want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bus.reply = block(t, "374511024600C004C10EC55CFCF30D")
+		if err := RNWriteBlock(ctx, bus, 2, RNSOCAlarm, data); err != nil {
+			t.Error(err)
+		}
+		if !bytes.Equal(bus.sent, block(t, c.write)) {
+			t.Errorf("%X", bus.sent)
+		}
 	}
 }
