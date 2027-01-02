@@ -452,7 +452,8 @@ const (
 	BMSRefuse   = 6 // lehnt ab
 )
 
-// writeBMS verarbeitet C1/C3. msg reicht von CID1 bis einschliesslich CRC32.
+// writeBMS verarbeitet C1/C3. msg reicht von CID1 bis
+// einschliesslich der festen Bytes C5 00 00 01.
 func (g *Gateway) writeBMS(addr, cid2 byte, msg []byte) (rtn byte, silent bool) {
 	g.Writes.Add(1)
 	fault := g.BMSFault.Load()
@@ -464,11 +465,11 @@ func (g *Gateway) writeBMS(addr, cid2 byte, msg []byte) (rtn byte, silent bool) 
 		return 0x06, false
 	}
 	end := len(msg) - 4
-	if end < 10 || binary.BigEndian.Uint32(msg[end:]) != crc32(msg[:end]) || msg[4] != cid2 || msg[6] != 0xC5 || msg[7] != 0x5C || msg[8] != 1 || msg[9] != addr {
+	if end < 9 || binary.BigEndian.Uint32(msg[end:]) != 0xC5000001 || msg[4] != cid2 || msg[6] != 0xC5 || msg[7] != 0x5C || msg[8] != addr {
 		return 0x02, false
 	}
 	key := [3]byte{addr, cid2 - 1, msg[5]}
-	data := append([]byte(nil), msg[10:end]...)
+	data := append([]byte(nil), msg[9:end]...)
 	old := g.bmsBlock(addr, key[1], key[2])
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -478,7 +479,7 @@ func (g *Gateway) writeBMS(addr, cid2 byte, msg []byte) (rtn byte, silent bool) 
 	switch {
 	case fault == BMSNotSaved:
 	case key[1] == 0xC2 && key[2] == 9 && len(data) == 6:
-		t := time.Date(2000+int(data[5]), time.Month(data[4]), int(data[3]), int(data[2]), int(data[1]), int(data[0]), 0, time.Local)
+		t := time.Date(2000+int(data[0]), time.Month(data[1]), int(data[2]), int(data[3]), int(data[4]), int(data[5]), 0, time.Local)
 		g.bmsClock[int(addr)] = time.Until(t)
 	case len(old) == 0 || len(old) != len(data):
 		return 0x06, false

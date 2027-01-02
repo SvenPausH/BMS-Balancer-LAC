@@ -2,7 +2,9 @@ package bms
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
+	"errors"
 	"testing"
 	"time"
 )
@@ -78,8 +80,19 @@ func TestRNWriteRequest(t *testing.T) {
 	if f, skipped, rest := nextFrame(req); f == nil || skipped != 0 || len(rest) != 0 {
 		t.Errorf("%X", req)
 	}
-	if !bytes.HasPrefix(req, block(t, "37451101"+"46C1")) || !bytes.Equal(req[8:17], block(t, "C10EC55C0101060008")) {
+	if !bytes.Equal(req[:len(req)-3], block(t, "3745110146C1400CC10EC55C01060008C5000001")) {
 		t.Errorf("%X", req)
+	}
+	// Mitschnitte der Gobel-Software an zwei RN150, beide vom BMS bestaetigt.
+	for want, at := range map[string]time.Time{
+		"3745110246C3100FC309C55C021A0C1D141022C5000001FB870D": time.Date(2026, 12, 29, 20, 16, 34, 0, time.UTC),
+		"3745110146C3100FC309C55C011A0C1D141126C5000001FB840D": time.Date(2026, 12, 29, 20, 17, 38, 0, time.UTC),
+	} {
+		address := want[7] - '0'
+		data, _ := RNClockData([]byte{1, address, 0, 0, 0, 0, 0, 0}, at)
+		if req, err := rnWriteRequest(int(address), RNClock, data); err != nil || !bytes.Equal(req, block(t, want)) {
+			t.Errorf("%X statt %s, %v", req, want, err)
+		}
 	}
 	for _, code := range []string{"C2/40", "C0/08", "C2/01", "C2/02", "C2/05", "C8/01", "B1/00", ""} {
 		if r, err := rnWriteRequest(1, code, []byte{1, 1, 6, 0, 8}); err == nil {
@@ -104,5 +117,45 @@ func TestRNClock(t *testing.T) {
 	}
 	if _, ok := RNClockTime([]byte{1, 1, 0, 0, 0, 31, 2, 26}, time.UTC); ok {
 		t.Error("31. Februar")
+	}
+}
+
+type replayBus struct{ sent, reply []byte }
+
+func (b *replayBus) Query(_ context.Context, req []byte, extract func([]byte) []byte) ([]byte, error) {
+	b.sent = bytes.Clone(req)
+	if f := extract(b.reply); f != nil {
+		return f, nil
+	}
+	return nil, errors.New("keine Antwort")
+}
+
+// Mitschnitt vom 2027-01-02: Die Gobel-Software stellt den SOC-Alarm eines RN150
+// von 6 auf 5 % und zurueck, das BMS bestaetigt beides.
+func TestRNWriteSOCAlarm(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		read, write string
+		want        float64
+	}{
+		{"374511024600300DC00EC55C010206000842E18027FBA00D", "3745110246C1400CC10EC55C02050008C5000001FBD50D", 5},
+		{"374511024600300DC00EC55C010205000893183814FC740D", "3745110246C1400CC10EC55C02060008C5000001FBD40D", 6},
+	} {
+		bus := &replayBus{reply: block(t, c.read)}
+		old, err := RNReadBlock(ctx, bus, 2, RNSOCAlarm)
+		if err != nil || !bytes.Equal(bus.sent, block(t, "3745110246C0C004C00EC55CFC340D")) {
+			t.Fatalf("%X %v", bus.sent, err)
+		}
+		data, err := RNChange(RNSOCAlarm, old, 16, map[string]float64{"Alarm": c.want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bus.reply = block(t, "374511024600C004C10EC55CFCF30D")
+		if err := RNWriteBlock(ctx, bus, 2, RNSOCAlarm, data); err != nil {
+			t.Error(err)
+		}
+		if !bytes.Equal(bus.sent, block(t, c.write)) {
+			t.Errorf("%X", bus.sent)
+		}
 	}
 }
