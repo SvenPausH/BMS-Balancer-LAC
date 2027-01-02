@@ -12,7 +12,9 @@ used in Gobel Power batteries) and Neey active balancers (Bluetooth). An ESP32 a
 gateway, a Go program provides the web UI and sends data to InfluxDB (for Grafana) and MQTT,
 optionally with Home Assistant discovery. Neey balancers can also be configured, every BMS is
 read-only. Drivers for other BMS types are untested on real hardware, see the
-[list](#unterstützte-bms). Web UI and documentation are in German.*
+[list](#unterstützte-bms). The web UI is available in English and German and can be
+[translated](server/internal/app/web/lang/README.md) into other languages. This documentation is
+in German.*
 
 ![Weboberfläche mit Ladestand, Strom, Temperaturen und Zellspannungen von zwei simulierten Akkus](docs/bilder/oberflaeche-demo.png)
 
@@ -284,6 +286,12 @@ ersetzen und wieder starten. Der Ordner `data` bleibt, wie er ist.
 
 Die Oberfläche läuft auf Port 8080. Sie ist nicht verschlüsselt und gehört nur ins
 Heimnetz, nicht ins Internet. Passwörter dafür: siehe „Passwortschutz“.
+
+Sie erscheint in der Sprache des Browsers, auf Deutsch oder Englisch, sonst auf Englisch.
+Umschalten geht oben rechts, jeder Browser merkt sich seine Wahl. Gespeicherte
+Protokolldateien und die Namen in InfluxDB, MQTT und Home Assistant bleiben deutsch
+beziehungsweise unverändert. Eine weitere Sprache ist nur eine Datei, siehe
+[Anleitung zum Übersetzen](server/internal/app/web/lang/README.md).
 
 ## 3. Einrichten
 
