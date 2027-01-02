@@ -352,7 +352,9 @@ Danach gilt:
   laufen. Ist das alte weg, bevor der ESP32 umgestellt ist, muss man ihn am Gerät lösen.
 - **Firmware:** Das Programm sucht einmal am Tag auf GitHub nach neuer Firmware und nach einer
   neuen Version von sich selbst und zeigt beides oben rechts und unter „Einrichten“ an. Das lässt
-  sich dort abschalten. Eingespielt wird nur auf Knopfdruck. Kann sich das Go-Programm
+  sich dort abschalten. Eingespielt wird nur auf Knopfdruck. Wer eine Datei von Hand auswählt,
+  sieht vorher deren Version und die laufende und muss bestätigen. Fremde Dateien, zum Beispiel
+  von Tasmota, lehnt das Programm ab. Kann sich das Go-Programm
   danach nicht wieder anmelden, kehrt der ESP32 nach fünf Minuten zur alten Firmware zurück.
 
 Der Schlüssel steht in `data/config.json`. Wer den Ordner `data` sichert, sichert ihn mit.
