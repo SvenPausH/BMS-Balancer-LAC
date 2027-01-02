@@ -21,7 +21,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.16.0"
+var version = "0.17.0"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -66,7 +66,7 @@ func run(listen, data string, demo int) error {
 		if a.BMSWriteTest, err = strconv.Atoi(v); err != nil || a.BMSWriteTest < 1 || a.BMSWriteTest > 16 {
 			return errors.New("BMS_SCHREIBTEST muss die Adresse eines Akkus sein (1 bis 16)")
 		}
-		log.Printf("Schreibtest für den Akku mit Adresse %d freigegeben (nur Uhr und SOC-Alarm)", a.BMSWriteTest)
+		log.Printf("Schreibtest für den Akku mit Adresse %d freigegeben", a.BMSWriteTest)
 	}
 	if _, port, err := net.SplitHostPort(listen); err == nil {
 		a.ListenPort, _ = strconv.Atoi(port)

@@ -251,8 +251,36 @@ func TestBMSWriteTest(t *testing.T) {
 		}
 	}
 	n := g.Writes.Load()
-	if write(2, "C0/01", map[string]float64{"Schutz 1": 3.64}) == nil || write(1, bms.RNClock, nil) == nil || g.Writes.Load() != n {
-		t.Error("Schutzwert oder anderer Akku geschrieben")
+	if write(2, "C0/01", map[string]float64{"Alarm": 3.54}) == nil || write(1, bms.RNClock, nil) == nil || g.Writes.Load() != n {
+		t.Error("Block ausser der Reihe oder anderer Akku geschrieben")
+	}
+	for _, s := range []struct {
+		code, name string
+		value      float64
+	}{{"C2/04", "Startdifferenz", 31}, {"C0/01", "Alarm", 3.54}, {"C0/02", "Alarm", 2.59}, {"C0/04", "Alarm", 56.7},
+		{"C0/05", "Alarm", 41.5}, {"C0/09", "Übertemperatur Alarm", 49}, {"C0/0A", "Untertemperatur Alarm", -11}} {
+		if err := write(2, s.code, map[string]float64{s.name: s.value}); err != nil {
+			t.Fatal(s.code, err)
+		}
+	}
+	n = g.Writes.Load()
+	for code, want := range map[string]map[string]float64{"C0/01": {"Schutz 1": 3.64}, "C0/06": {"Alarm": 140}, "C0/09": {"Untertemperatur Schutz": 1}} {
+		if write(2, code, want) == nil {
+			t.Error(code, "geschrieben")
+		}
+	}
+	if g.Writes.Load() != n {
+		t.Error("gesperrter Wert geschrieben")
+	}
+	read, err := a.ReadSettings(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.describeBMS(2, read.List)
+	for _, s := range read.List {
+		if want, ok := map[string]int{"C0/01": 1, "C0/06": 0, "C0/09": 2, "C2/04": 2}[s.Code]; ok && len(s.Edits) != want {
+			t.Errorf("%+v", s)
+		}
 	}
 }
 

@@ -20,19 +20,21 @@ import (
 	"bmsbalancer/internal/gateway"
 )
 
-// Am RN150 wird stufenweise freigegeben, je Akku: Erst wenn das Stellen der Uhr
-// nachweislich klappt, ist der SOC-Alarm schreibbar, und erst danach sind es die
-// Schutzwerte. Beim Schreibtest ist nach dem SOC-Alarm Schluss.
-const (
-	stageClock = iota
-	stageSOC
-	stageTest
-	stageAll
-)
+// bmsOrder ist die Reihenfolge, in der am RN150 je Akku freigegeben wird: Ein
+// Block ist erst schreibbar, wenn der vorige nachweislich geschrieben wurde. Die
+// Stufe eines Akkus ist die Zahl der geschafften Bloecke.
+//
+// Ohne Schreibtest sind nach Uhr und SOC-Alarm (stageAll) alle Bloecke frei. Im
+// Schreibtest gilt die ganze Liste, und von den Schutzwerten ist nur der Alarm
+// aenderbar. Die Stromgrenzen fehlen, weil die Gobel-Software dafuer C0/86 und
+// C0/87 nimmt und nicht C0/06 und C0/07.
+var bmsOrder = []string{bms.RNClock, bms.RNSOCAlarm, "C2/04", "C0/01", "C0/02", "C0/04", "C0/05", "C0/09", "C0/0A"}
 
-// errBMSLocked: Mitschnitte der Gobel-Software bestaetigen den Aufbau von C3/09
-// (Uhr) und C1/0E (SOC-Alarm) am echten BMS. Bis auch dieses Programm dort
-// geschrieben hat, bleibt Schreiben gesperrt, ausser fuer den Akku BMSWriteTest.
+const stageAll = 2
+
+// errBMSLocked: Uhr und SOC-Alarm hat dieses Programm an einem echten RN150
+// geschrieben, die anderen Bloecke noch nicht. So lange bleibt Schreiben
+// gesperrt, ausser fuer den Akku BMSWriteTest.
 var errBMSLocked = errors.New("Ändern ist vorerst gesperrt")
 
 const (
@@ -104,28 +106,28 @@ func (a *App) bmsStage(address int) (stage int, err error) {
 			return 0, fmt.Errorf("Schreiben ist für diesen Akku gesperrt: Nach dem Schreiben von „%s“ am %s stand im BMS etwas Unerwartetes. Bitte die Protokolldatei weitergeben",
 				r.Name, r.Time.Format("02.01.2006 15:04"))
 		case r.Result != resultOK:
-		case r.Code == bms.RNClock && stage == stageClock:
-			stage = stageSOC
-		case r.Code == bms.RNSOCAlarm && stage == stageSOC:
-			stage = stageAll
+		case stage < len(bmsOrder) && r.Code == bmsOrder[stage]:
+			stage++
 		}
-	}
-	if !a.bmsWrites {
-		stage = min(stage, stageTest)
 	}
 	return stage, nil
 }
 
-func stageAllows(stage int, code string) string {
+// stageAllows sagt, warum ein Block noch gesperrt ist, oder nichts.
+func stageAllows(stage int, code string, test bool) string {
+	i := slices.Index(bmsOrder, code)
 	switch {
-	case code == bms.RNClock, stage >= stageAll, stage >= stageSOC && code == bms.RNSOCAlarm:
+	case i >= 0 && i <= stage, !test && stage >= stageAll:
 		return ""
-	case stage == stageClock:
-		return "Änderbar, sobald das Stellen der Uhr geklappt hat"
-	case stage == stageTest:
-		return "Noch gesperrt, der Schreibtest umfasst nur Uhr und SOC-Alarm"
+	case i < 0 && test:
+		return "Gesperrt, gehört nicht zum Schreibtest"
 	}
-	return "Änderbar, sobald das Ändern des SOC-Alarms geklappt hat"
+	return fmt.Sprintf("Änderbar, sobald „%s“ einmal erfolgreich geschrieben ist", bms.RNName(bmsOrder[stage]))
+}
+
+// testField sagt, ob ein Feld im Schreibtest aenderbar ist.
+func testField(code, name string) bool {
+	return !strings.HasPrefix(code, "C0/") || strings.HasSuffix(name, "Alarm")
 }
 
 func (a *App) cellCount(address int) int {
@@ -158,7 +160,10 @@ func (a *App) describeBMS(address int, list []bms.Setting) {
 		}
 		if err != nil {
 			s.Locked = err.Error()
-		} else if s.Locked = stageAllows(stage, s.Code); s.Locked == "" {
+		} else if s.Locked = stageAllows(stage, s.Code, !a.bmsWrites); s.Locked == "" {
+			if !a.bmsWrites {
+				edits = slices.DeleteFunc(edits, func(e bms.Edit) bool { return !testField(s.Code, e.Name) })
+			}
 			s.Edits, s.Clock = edits, clock
 		}
 	}
@@ -229,8 +234,13 @@ func (a *App) writeBMS(ctx context.Context, cfg Config, bus *gateway.RS485, addr
 	if err != nil {
 		return err
 	}
-	if why := stageAllows(stage, code); why != "" {
+	if why := stageAllows(stage, code, !a.bmsWrites); why != "" {
 		return errors.New(why)
+	}
+	for name := range want {
+		if !a.bmsWrites && !testField(code, name) {
+			return fmt.Errorf("„%s“ ist im Schreibtest gesperrt", name)
+		}
 	}
 	clock := code == bms.RNClock
 	cells := a.cellCount(address)
@@ -238,7 +248,7 @@ func (a *App) writeBMS(ctx context.Context, cfg Config, bus *gateway.RS485, addr
 		return errors.New("dieser Akku liefert gerade keine Messwerte")
 	}
 	var watched map[string]string
-	if stage < stageAll { // Bei den ersten Versuchen auch alle anderen Bloecke vergleichen.
+	if stage < stageAll || !a.bmsWrites { // Bei den ersten Versuchen auch alle anderen Bloecke vergleichen.
 		if watched, err = bmsWatched(ctx, bus, address, code); err != nil {
 			return err
 		}

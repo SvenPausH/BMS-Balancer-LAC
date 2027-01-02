@@ -40,7 +40,7 @@ werden an echter Hardware gelesen.
 | 1 | RN150 und Neey lesen und anzeigen | fertig |
 | 2 | MQTT und InfluxDB | fertig, mit InfluxDB 1.8, 2.7 und 3 Core sowie Mosquitto getestet |
 | 3 | Neey einstellen | fertig, an echter Hardware bestätigt |
-| 4 | RN150 einstellen | gesperrt, Schreibtest an einem Akku vorbereitet (Uhr und SOC-Alarm) |
+| 4 | RN150 einstellen | gesperrt, Schreibtest an einem Akku möglich |
 | 5 | weitere BMS | nur lesen, mit Beispieldaten geprüft, an keinem echten BMS getestet |
 
 ## Unterstützte BMS
@@ -385,28 +385,31 @@ Programm gerade nicht ab, sieht es auch nichts. Sprünge über eine Lücke von m
 ### RN150 einstellen
 
 **Vorerst gesperrt (ab 0.7.1).** Der Schreibbefehl ist anders aufgebaut als in der
-Protokollbeschreibung. Ab 0.16.0 baut ihn das Programm so wie die Gobel-Software. Für
-die Uhr und den SOC-Alarm stimmt er mit Mitschnitten der Gobel-Software überein, die ein
-echtes RN150 bestätigt hat. Dieses Programm selbst hat noch an kein echtes BMS
-geschrieben. Version 0.7.0 nicht zum Schreiben benutzen.
+Protokollbeschreibung. Ab 0.16.0 baut ihn das Programm so wie die Gobel-Software. Die Uhr
+und den SOC-Alarm hat es damit an einem echten RN150 geschrieben und richtig
+zurückgelesen, die anderen Werte noch nicht. Version 0.7.0 nicht zum Schreiben benutzen.
 
 Für den Test an echter Hardware gibt die Umgebungsvariable `BMS_SCHREIBTEST` genau einen
-Akku frei, und dort nur die Uhr und den SOC-Alarm, zum Beispiel `BMS_SCHREIBTEST: "2"`
-unter `environment:` in der `docker-compose.yml` für den Akku mit Adresse 2. Ohne sie
-schreibt das Programm nichts an das BMS.
+Akku frei, zum Beispiel `BMS_SCHREIBTEST: "2"` unter `environment:` in der
+`docker-compose.yml` für den Akku mit Adresse 2. Ohne sie schreibt das Programm nichts an
+das BMS. Die Blöcke gehen nacheinander auf, jeder erst, wenn der vorige geschrieben und
+richtig zurückgelesen ist:
 
-Vorgesehen ist die Freigabe je Akku in drei Stufen:
+1. Uhr
+2. SOC-Alarm (Block „Ladestand niedrig“)
+3. Balancing
+4. Zelle Überspannung, dann Zelle Unterspannung
+5. Akku Überspannung, dann Akku Unterspannung
+6. Temperatur Laden, dann Temperatur Entladen
 
-1. **Uhr stellen.** Das ändert keine Schutzwerte.
-2. **SOC-Alarm** (Block „Ladestand niedrig“), sobald die Uhr nachweislich gestellt ist.
-3. **Schutzwerte und Balancing**, sobald der SOC-Alarm geändert und zurückgelesen ist.
+In den Stufen 4 bis 6 sind im Test nur die Alarmwerte änderbar, nicht die Schutzwerte.
 
 Bei jedem Schreiben liest das Programm den Block frisch, vergleicht ihn mit der Anzeige,
 prüft Grenzen und Reihenfolge der Werte, sichert den alten Stand und liest danach den
-ganzen Block zurück. In den Stufen 1 und 2 vergleicht es auch die übrigen Einstellungen.
+ganzen Block zurück. Im Schreibtest vergleicht es auch die übrigen Einstellungen.
 Steht danach etwas Unerwartetes im BMS, sperrt es das Schreiben für diesen Akku.
 
-Die Sicherungen liegen in `data/bms-sicherungen.jsonl`. Gesperrt bleiben
+Die Sicherungen liegen in `data/bms-sicherungen.jsonl`. Gesperrt bleiben Stromgrenzen,
 Kurzschlussschutz, Akku-Aufbau, Kommunikation, Wechselrichter, Kalibrierung und alle
 Werte mit unklarer Bedeutung.
 
