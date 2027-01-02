@@ -23,7 +23,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.18.0"
+var version = "0.18.1"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -46,12 +46,12 @@ func main() {
 // bmsWrite liest den Hauptschalter fuer das Schreiben ins BMS.
 func bmsWrite(v string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", "nein", "0", "false", "aus":
+	case "", "no", "0", "false", "off", "nein":
 		return false, nil
-	case "ja", "1", "true", "an":
+	case "yes", "1", "true", "on", "ja":
 		return true, nil
 	}
-	return false, fmt.Errorf("BMS_SCHREIBEN muss \"ja\" oder \"nein\" sein, nicht %q", v)
+	return false, fmt.Errorf("BMS_WRITE muss \"yes\" oder \"no\" sein, nicht %q", v)
 }
 
 func run(listen, data string, demo int) error {
@@ -75,12 +75,14 @@ func run(listen, data string, demo int) error {
 		return err
 	}
 	a.Version, a.Demo, a.WebPort = version, demo > 0, webPort
-	if a.BMSWrite, err = bmsWrite(os.Getenv("BMS_SCHREIBEN")); err != nil {
+	if a.BMSWrite, err = bmsWrite(os.Getenv("BMS_WRITE")); err != nil {
 		return err
 	}
 	a.BMSWrite = a.BMSWrite || demo > 0
-	if os.Getenv("BMS_SCHREIBTEST") != "" {
-		log.Print("BMS_SCHREIBTEST gilt nicht mehr, der Hauptschalter heißt jetzt BMS_SCHREIBEN")
+	for _, old := range []string{"BMS_SCHREIBTEST", "BMS_SCHREIBEN"} {
+		if os.Getenv(old) != "" {
+			log.Printf("%s gilt nicht mehr, der Hauptschalter heißt jetzt BMS_WRITE", old)
+		}
 	}
 	if _, port, err := net.SplitHostPort(listen); err == nil {
 		a.ListenPort, _ = strconv.Atoi(port)

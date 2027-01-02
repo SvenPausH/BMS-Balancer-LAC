@@ -355,7 +355,7 @@ func (a *App) snapshot() State {
 func (a *App) Run(ctx context.Context) {
 	a.log.note(false, "Programm %s gestartet", a.Version)
 	if a.BMSWrite {
-		a.log.note(false, "Hauptschalter BMS_SCHREIBEN ist an")
+		a.log.note(false, "Hauptschalter BMS_WRITE ist an")
 	}
 	var wg sync.WaitGroup
 	for _, loop := range []func(context.Context) time.Duration{a.pollBMS, a.pollNeey} {
