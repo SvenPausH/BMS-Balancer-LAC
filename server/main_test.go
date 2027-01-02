@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func TestBMSWrite(t *testing.T) {
-	for v, want := range map[string]bool{"": false, "nein": false, "0": false, "ja": true, " JA ": true, "true": true} {
+	for v, want := range map[string]bool{"": false, "no": false, "0": false, "yes": true, " YES ": true, "ja": true, "true": true} {
 		if on, err := bmsWrite(v); err != nil || on != want {
 			t.Error(v, on, err)
 		}

@@ -387,8 +387,8 @@ Programm gerade nicht ab, sieht es auch nichts. Sprünge über eine Lücke von m
 Ab Werk liest das Programm nur. Ändern geht erst, wenn beides eingeschaltet ist:
 
 1. **Hauptschalter:** In der `docker-compose.yml` unter `environment:` die Zeile
-   `BMS_SCHREIBEN: "ja"` eintragen und `docker-compose up -d` ausführen. Ohne Docker das
-   Programm so starten: `BMS_SCHREIBEN=ja ./bms-balancer`
+   `BMS_WRITE: "yes"` eintragen und `docker-compose up -d` ausführen. Ohne Docker das
+   Programm so starten: `BMS_WRITE=yes ./bms-balancer`
 2. **Haken je Akku:** Unter „BMS-Einstellungen“ den Akku wählen und „Ändern bei … erlauben“
    ankreuzen.
 

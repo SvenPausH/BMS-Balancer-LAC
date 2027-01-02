@@ -444,8 +444,8 @@ function bmsWriteCheck(address) {
   }));
   box.firstChild.disabled = !state.bms_write || state.access.level < 2;
   return el('div', {}, box, state.bms_write ? null : el('p', {className: 'muted'},
-    'Der Hauptschalter ist aus. Zum Einschalten in der docker-compose.yml unter „environment:“ die Zeile ', el('code', {}, 'BMS_SCHREIBEN: "ja"'),
-    ' eintragen und „docker-compose up -d“ ausführen. Ohne Docker das Programm so starten: ', el('code', {}, 'BMS_SCHREIBEN=ja ./bms-balancer')));
+    'Der Hauptschalter ist aus. Zum Einschalten in der docker-compose.yml unter „environment:“ die Zeile ', el('code', {}, 'BMS_WRITE: "yes"'),
+    ' eintragen und „docker-compose up -d“ ausführen. Ohne Docker das Programm so starten: ', el('code', {}, 'BMS_WRITE=yes ./bms-balancer')));
 }
 
 function viewSettings() {

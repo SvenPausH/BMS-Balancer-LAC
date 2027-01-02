@@ -28,9 +28,9 @@ var bmsOrder = []string{bms.RNClock, bms.RNSOCAlarm}
 var stageAll = len(bmsOrder)
 
 // Geschrieben wird nur, wenn beides eingeschaltet ist: der Hauptschalter
-// BMS_SCHREIBEN beim Start des Programms und der Haken fuer den Akku.
+// BMS_WRITE beim Start des Programms und der Haken fuer den Akku.
 var (
-	errBMSLocked = errors.New("Ändern ist gesperrt, weil der Hauptschalter BMS_SCHREIBEN aus ist")
+	errBMSLocked = errors.New("Ändern ist gesperrt, weil der Hauptschalter BMS_WRITE aus ist")
 	errPackOff   = errors.New("Ändern ist für diesen Akku gesperrt, der Haken oben ist nicht gesetzt")
 )
 
