@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata" // Zeitzonen auch im leeren Docker-Image
@@ -21,7 +23,7 @@ import (
 	"bmsbalancer/internal/sim"
 )
 
-var version = "0.17.0"
+var version = "0.18.0"
 
 func main() {
 	listen := flag.String("listen", ":8080", "Adresse der Weboberfläche")
@@ -39,6 +41,17 @@ func main() {
 	if err := run(*listen, *data, *demo); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// bmsWrite liest den Hauptschalter fuer das Schreiben ins BMS.
+func bmsWrite(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "nein", "0", "false", "aus":
+		return false, nil
+	case "ja", "1", "true", "an":
+		return true, nil
+	}
+	return false, fmt.Errorf("BMS_SCHREIBEN muss \"ja\" oder \"nein\" sein, nicht %q", v)
 }
 
 func run(listen, data string, demo int) error {
@@ -62,11 +75,12 @@ func run(listen, data string, demo int) error {
 		return err
 	}
 	a.Version, a.Demo, a.WebPort = version, demo > 0, webPort
-	if v := os.Getenv("BMS_SCHREIBTEST"); v != "" {
-		if a.BMSWriteTest, err = strconv.Atoi(v); err != nil || a.BMSWriteTest < 1 || a.BMSWriteTest > 16 {
-			return errors.New("BMS_SCHREIBTEST muss die Adresse eines Akkus sein (1 bis 16)")
-		}
-		log.Printf("Schreibtest für den Akku mit Adresse %d freigegeben", a.BMSWriteTest)
+	if a.BMSWrite, err = bmsWrite(os.Getenv("BMS_SCHREIBEN")); err != nil {
+		return err
+	}
+	a.BMSWrite = a.BMSWrite || demo > 0
+	if os.Getenv("BMS_SCHREIBTEST") != "" {
+		log.Print("BMS_SCHREIBTEST gilt nicht mehr, der Hauptschalter heißt jetzt BMS_SCHREIBEN")
 	}
 	if _, port, err := net.SplitHostPort(listen); err == nil {
 		a.ListenPort, _ = strconv.Atoi(port)
