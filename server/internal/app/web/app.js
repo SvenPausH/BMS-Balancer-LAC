@@ -1016,9 +1016,27 @@ function firmwarePart(paired) {
     el('div', {className: 'row'},
       paired && f.newer ? el('button', {className: 'main', disabled: running, onclick: (e) => espAction(e.target, '', async () => { await api('POST', 'gateway/firmware/install'); })}, `Firmware ${f.latest} einspielen`) : null,
       paired ? el('label', {}, 'oder Datei von Hand', el('input', {type: 'file', accept: '.bin', disabled: running, onchange: (e) => {
-        const file = e.target.files[0];
-        if (file) espAction(e.target, 'Datei wird gelesen …', async () => { await api('POST', 'gateway/firmware/upload', file); });
+        const file = e.target.files[0], mine = esp;
+        mine.file = null;
+        if (file) espAction(e.target, 'Datei wird geprüft …', async () => {
+          try {
+            mine.file = {data: file, version: (await api('POST', 'gateway/firmware/inspect', file)).version};
+          } finally {
+            render(true); // leert die Auswahl, sonst liesse sich dieselbe Datei nicht noch einmal waehlen
+          }
+        });
       }})) : null),
+    paired && esp.file ? el('div', {className: 'found'},
+      el('p', {}, `Firmware ${esp.file.version} ${esp.file.version === now ? 'noch einmal ' : ''}einspielen? `
+        + (esp.file.version === now ? 'Genau diese Version läuft schon.' : now ? `Jetzt läuft ${now}.` : '')),
+      el('p', {className: 'muted'}, 'Datei: ' + esp.file.data.name),
+      el('div', {className: 'row'},
+        el('button', {className: 'main', disabled: running, onclick: (e) => espAction(e.target, 'Datei wird gelesen …', async () => {
+          const {data} = esp.file;
+          esp.file = null;
+          await api('POST', 'gateway/firmware/upload', data);
+        })}, 'Ja, einspielen'),
+        el('button', {onclick: () => { esp.file = null; render(true); }}, 'Abbrechen'))) : null,
     paired ? el('p', {className: 'muted'}, 'Eingespielt wird nur auf Knopfdruck. Läuft die neue Firmware nicht richtig an, nimmt der ESP32 wieder die alte.')
       : f.newer ? el('p', {className: 'muted'}, 'Zum Einspielen von hier aus zuerst fest verbinden.') : null];
 }

@@ -219,6 +219,16 @@ func TestFirmwareUpdate(t *testing.T) {
 		if code := upload(bad); code != 400 {
 			t.Error("falsche Datei angenommen")
 		}
+		if code := call(t, h, "POST", "/api/gateway/firmware/inspect", string(bad), nil); code != 400 {
+			t.Error("falsche Datei nicht erkannt")
+		}
+	}
+	var found struct{ Version string }
+	if code := call(t, h, "POST", "/api/gateway/firmware/inspect", string(fakeFirmware("0.3.9")), &found); code != 200 || found.Version != "0.3.9" {
+		t.Error(code, found)
+	}
+	if a.Snapshot().GatewayJob.Running {
+		t.Error("die Prüfung allein darf nichts einspielen")
 	}
 	if code := upload(fakeFirmware("0.3.9")); code != 200 {
 		t.Fatal(code)
