@@ -28,6 +28,7 @@ type Config struct {
 	Addresses         []int         `json:"addresses"`           // abzufragende BMS-Adressen
 	Balancers         []BalancerRef `json:"balancers"`           // Neey-Balancer
 	PackNames         []PackName    `json:"pack_names"`          // eigene Namen der Akkus
+	BMSWrite          []int         `json:"bms_write"`           // Akkus, deren Einstellungen geschrieben werden duerfen
 	BMSSeconds        int           `json:"bms_seconds"`         // Abfrageabstand
 	NeeySeconds       int           `json:"neey_seconds"`        // Abfrageabstand
 	RS485TimeoMS      int           `json:"rs485_timeout"`       // Wartezeit auf eine Antwort in ms
@@ -174,6 +175,9 @@ func (c *Config) defaults() {
 	}
 	if c.Addresses == nil {
 		c.Addresses = []int{}
+	}
+	if c.BMSWrite == nil {
+		c.BMSWrite = []int{}
 	}
 	if c.Balancers == nil {
 		c.Balancers = []BalancerRef{}

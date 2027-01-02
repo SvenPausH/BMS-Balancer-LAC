@@ -48,6 +48,7 @@ type State struct {
 	Now         time.Time         `json:"now"`
 	Demo        bool              `json:"demo"`
 	Version     string            `json:"version"`
+	BMSWrite    bool              `json:"bms_write"` // Hauptschalter fuer das Schreiben ins BMS
 	Config      Config            `json:"config"`
 	Drivers     []DriverInfo      `json:"drivers"`
 	Paused      bool              `json:"paused"`
@@ -148,8 +149,7 @@ type App struct {
 
 	sniff sniffer
 
-	BMSWriteTest int  // Adresse des Akkus fuer den Schreibtest, 0 = keiner
-	bmsWrites    bool // nur in Tests, siehe errBMSLocked
+	BMSWrite bool // Hauptschalter fuer das Schreiben ins BMS, vor Run setzen
 
 	busMu sync.Mutex // ein ganzer Lesevorgang am RS485
 }
@@ -289,7 +289,8 @@ func (a *App) SetConfig(cfg Config) error {
 	defer a.mu.Unlock()
 	cfg.normalize()
 	cfg.defaults()
-	cfg.Access = a.cfg.Access // aendert nur SetAccess
+	cfg.Access = a.cfg.Access     // aendert nur SetAccess
+	cfg.BMSWrite = a.cfg.BMSWrite // aendert nur SetBMSWrite
 	if err := cfg.unmask(a.cfg); err != nil {
 		return err
 	}
@@ -329,7 +330,7 @@ func (a *App) snapshot() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := State{
-		Now: time.Now(), Demo: a.Demo, Version: a.Version, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Sniff: a.sniff.snapshot(), Busy: a.busy,
+		Now: time.Now(), Demo: a.Demo, Version: a.Version, BMSWrite: a.BMSWrite, Config: a.cfg, Drivers: driverInfos, Paused: a.paused, Sniff: a.sniff.snapshot(), Busy: a.busy,
 		Gateway: a.gwInfo, GatewayErr: a.gwErr, BMSErrors: map[string]string{},
 		Packs: []PackState{}, Events: append([]BMSEvent{}, a.events...), BalancerSet: []BalancerState{}, Influx: a.influxState, MQTT: a.mqttState,
 		GatewayJob: a.gwJob, Firmware: a.firmware, NeeyFree: int(math.Ceil(a.freeLeft().Seconds())),
@@ -353,8 +354,8 @@ func (a *App) snapshot() State {
 // Run fragt alle Geraete ab, bis ctx endet.
 func (a *App) Run(ctx context.Context) {
 	a.log.note(false, "Programm %s gestartet", a.Version)
-	if a.BMSWriteTest != 0 {
-		a.log.note(false, "Schreibtest für BMS-Adresse %d eingeschaltet", a.BMSWriteTest)
+	if a.BMSWrite {
+		a.log.note(false, "Hauptschalter BMS_SCHREIBEN ist an")
 	}
 	var wg sync.WaitGroup
 	for _, loop := range []func(context.Context) time.Duration{a.pollBMS, a.pollNeey} {

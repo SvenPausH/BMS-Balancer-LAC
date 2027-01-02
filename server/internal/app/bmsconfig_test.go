@@ -33,7 +33,7 @@ func testWriteBMS(t *testing.T, noisy bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.bmsWrites = true
+	a.BMSWrite = true
 	if err := a.SetConfig(Config{Gateway: "127.0.0.1", Driver: "rn", Addresses: []int{1, 2}}); err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,11 @@ func testWriteBMS(t *testing.T, noisy bool) {
 	go func() { a.Run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
 	waitFor(t, "Messwerte", func() bool { return a.cellCount(1) == 16 && a.cellCount(2) == 16 })
+	for _, n := range []int{1, 2} {
+		if err := a.SetBMSWrite(n, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	read := func(address int) map[string]bms.Setting {
 		t.Helper()
@@ -84,13 +89,16 @@ func testWriteBMS(t *testing.T, noisy bool) {
 		t.Fatal(r)
 	}
 	s = read(1)
-	if len(s["C0/0E"].Edits) != 1 || s["C0/01"].Edits != nil {
+	if len(s["C0/0E"].Edits) != 3 || s["C0/01"].Edits != nil {
 		t.Fatalf("%+v", s["C0/0E"])
 	}
 	for _, code := range []string{"C0/01", "C2/40", "C0/08"} {
 		if _, err := write(1, s[code], map[string]float64{"Alarm": 3.5}); err == nil {
 			t.Error(code)
 		}
+	}
+	if _, err := write(1, s["C0/0E"], map[string]float64{"Alarm": 8}); err == nil {
+		t.Error("Alarm nicht unter der Freigabe")
 	}
 	old := s["C0/0E"]
 	if r := must(1, old, soc); !r.OK || len(r.Items) != 1 || r.Items[0].Old != "5 %" || r.Items[0].Actual != "6 %" {
@@ -100,7 +108,7 @@ func testWriteBMS(t *testing.T, noisy bool) {
 		t.Error("veralteter Stand", err)
 	}
 	s = read(1)
-	if len(s["C0/01"].Edits) != 7 || s["C0/04"].Edits == nil || s["C2/40"].Edits != nil {
+	if len(s["C0/01"].Edits) != 8 || s["C0/04"].Edits == nil || s["C0/06"].Edits != nil || s["C2/40"].Edits != nil {
 		t.Fatalf("%+v", s["C0/01"])
 	}
 	protect := map[string]float64{"Schutz 1": 3.64}
@@ -200,87 +208,52 @@ func TestBMSWritesLocked(t *testing.T) {
 	}
 }
 
-// Der Schreibtest gibt genau einen Akku frei und dort nur Uhr und SOC-Alarm.
-func TestBMSWriteTest(t *testing.T) {
+// Geschrieben wird nur mit Hauptschalter und Haken, und der Haken gilt je Akku.
+func TestBMSWriteSwitches(t *testing.T) {
 	t.Parallel()
 	g, err := sim.Start(2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	a, err := New(filepath.Join(t.TempDir(), "config.json"), g.RS485Port, g.BLEPort)
+	path := filepath.Join(t.TempDir(), "config.json")
+	a, err := New(path, g.RS485Port, g.BLEPort)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.BMSWriteTest = 2
-	if err := a.SetConfig(Config{Gateway: "127.0.0.1", Driver: "rn", Addresses: []int{1, 2}}); err != nil {
+	cfg := Config{Gateway: "127.0.0.1", Driver: "rn", Addresses: []int{1, 2}, BMSWrite: []int{1}}
+	if err := a.SetConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { a.Run(ctx); close(done) }()
-	defer func() { cancel(); <-done }()
-	waitFor(t, "Messwerte", func() bool { return a.cellCount(1) == 16 && a.cellCount(2) == 16 })
-	write := func(address int, code string, want map[string]float64) error {
-		t.Helper()
-		read, err := a.ReadSettings(ctx, address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, s := range read.List {
-			if s.Code == code {
-				r, err := a.WriteBMS(ctx, address, code, s.Raw, want, time.Local)
-				if err == nil && !r.OK {
-					t.Error(r)
-				}
-				return err
-			}
-		}
-		t.Fatal(code)
-		return nil
+	locked := func(address int) bool { _, err := a.bmsStage(address); return err != nil }
+	if a.SetBMSWrite(2, true) == nil || !locked(2) {
+		t.Error("Haken ohne Hauptschalter")
 	}
-	if write(1, bms.RNClock, nil) == nil || write(2, bms.RNSOCAlarm, map[string]float64{"Alarm": 6}) == nil || g.Writes.Load() != 0 {
-		t.Fatal("gesperrter Wert geschrieben")
+	a.BMSWrite = true
+	if !locked(1) { // die allgemeine Konfiguration darf den Haken nicht setzen
+		t.Error("Haken ueber SetConfig")
 	}
-	if err := write(2, bms.RNClock, nil); err != nil {
-		t.Fatal(err)
+	if code := call(t, a.Handler(), "PUT", "/api/bms/2/write", `{"on":true}`, nil); code != 200 || locked(2) || !locked(1) {
+		t.Error(code)
 	}
-	for _, v := range []float64{6, 5} { // hin und zurueck
-		if err := write(2, bms.RNSOCAlarm, map[string]float64{"Alarm": v}); err != nil {
-			t.Fatal(err)
-		}
+	if err := a.SetConfig(cfg); err != nil || locked(2) {
+		t.Error("Haken verloren", err)
 	}
-	n := g.Writes.Load()
-	if write(2, "C0/01", map[string]float64{"Alarm": 3.54}) == nil || write(1, bms.RNClock, nil) == nil || g.Writes.Load() != n {
-		t.Error("Block ausser der Reihe oder anderer Akku geschrieben")
+	if b, err := New(path, g.RS485Port, g.BLEPort); err != nil || len(b.cfg.BMSWrite) != 1 {
+		t.Error("nicht gespeichert", err)
+	} else if _, err := b.bmsStage(2); err == nil {
+		t.Error("Haken ohne Hauptschalter")
 	}
-	for _, s := range []struct {
-		code, name string
-		value      float64
-	}{{"C2/04", "Startdifferenz", 31}, {"C0/01", "Alarm", 3.54}, {"C0/02", "Alarm", 2.59}, {"C0/04", "Alarm", 56.7},
-		{"C0/05", "Alarm", 41.5}, {"C0/09", "Übertemperatur Alarm", 49}, {"C0/0A", "Untertemperatur Alarm", -11}} {
-		if err := write(2, s.code, map[string]float64{s.name: s.value}); err != nil {
-			t.Fatal(s.code, err)
-		}
+	if _, err := a.WriteBMS(context.Background(), 1, bms.RNClock, "", nil, time.Local); err == nil || g.Writes.Load() != 0 {
+		t.Error("ohne Haken geschrieben")
 	}
-	n = g.Writes.Load()
-	for code, want := range map[string]map[string]float64{"C0/01": {"Schutz 1": 3.64}, "C0/06": {"Alarm": 140}, "C0/09": {"Untertemperatur Schutz": 1}} {
-		if write(2, code, want) == nil {
-			t.Error(code, "geschrieben")
-		}
+	a.BMSWrite = false
+	if a.SetBMSWrite(2, false) != nil { // ausschalten geht immer
+		t.Error("nicht abschaltbar")
 	}
-	if g.Writes.Load() != n {
-		t.Error("gesperrter Wert geschrieben")
-	}
-	read, err := a.ReadSettings(ctx, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.describeBMS(2, read.List)
-	for _, s := range read.List {
-		if want, ok := map[string]int{"C0/01": 1, "C0/06": 0, "C0/09": 2, "C2/04": 2}[s.Code]; ok && len(s.Edits) != want {
-			t.Errorf("%+v", s)
-		}
+	a.BMSWrite = true
+	if !locked(2) {
+		t.Error("noch offen")
 	}
 }
 

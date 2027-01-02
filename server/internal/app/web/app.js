@@ -430,6 +430,24 @@ async function loadSettings(address) {
   if (settings === mine && location.hash === '#einstellungen') render(true);
 }
 
+// Haken, der das Ändern für einen Akku erlaubt. Ohne den Hauptschalter bleibt er grau.
+function bmsWriteCheck(address) {
+  const box = check(`Ändern bei ${packName(address)} erlauben`, {on: state.bms_write && state.config.bms_write.includes(address)}, 'on', null, (on) => action(box.firstChild, '', async () => {
+    try {
+      await api('PUT', `bms/${address}/write`, {on});
+    } finally {
+      await refresh();
+      await loadSettings(address);
+      render(true);
+    }
+    return on ? 'Ändern ist jetzt erlaubt. Bitte jetzt „Neu lesen“ anklicken.' : 'Ändern ist wieder gesperrt.';
+  }));
+  box.firstChild.disabled = !state.bms_write || state.access.level < 2;
+  return el('div', {}, box, state.bms_write ? null : el('p', {className: 'muted'},
+    'Der Hauptschalter ist aus. Zum Einschalten in der docker-compose.yml unter „environment:“ die Zeile ', el('code', {}, 'BMS_SCHREIBEN: "ja"'),
+    ' eintragen und „docker-compose up -d“ ausführen. Ohne Docker das Programm so starten: ', el('code', {}, 'BMS_SCHREIBEN=ja ./bms-balancer')));
+}
+
 function viewSettings() {
   const addresses = state.packs.map((p) => p.address);
   if (addresses.length && !settings) loadSettings(addresses[0]);
@@ -448,6 +466,7 @@ function viewSettings() {
       has && el('button', {onclick: saveSettings}, 'Als Datei speichern')),
     has ? el('p', {}, el('strong', {}, 'Stand: ' + new Date(settings.read).toLocaleString('de-DE')),
       settings.stored ? '. Gemerkte Werte. Wurde seitdem etwas am BMS geändert, zum Beispiel mit der Gobel-Software, bitte neu lesen. Auch die Uhr und der Balancing-Zustand sind von damals.' : '') : null);
+  if (settings && state.config.driver === 'rn') card.append(bmsWriteCheck(settings.address));
   const result = settings && settings.result ? el('div', {className: 'setup'}, bmsResult(settings.result)) : null;
   if (!has) {
     if (settings) card.append(settings.error ? el('p', {className: 'alert'}, settings.error) : el('p', {className: 'muted'}, settings.waiting ? 'Warte auf eine Antwort dieses Akkus, dann erscheinen seine gemerkten Werte.' : settings.loading ? '' : 'Die Einstellungen dieses Akkus wurden noch nie gelesen.'));
@@ -457,7 +476,7 @@ function viewSettings() {
   const locks = new Set(settings.list.filter((s) => s.edits || s.clock || s.locked).map((s) => s.locked || ''));
   const locked = locks.size === 1 ? [...locks][0] : '';
   card.append(el('p', {className: 'muted'}, (locked ? locked + '. ' : '') +
-    'Kurzschlussschutz, Akku-Aufbau, Kommunikation, Wechselrichter und Kalibrierung lassen sich hier absichtlich nicht ändern.'));
+    'Stromgrenzen, Kurzschlussschutz, Akku-Aufbau, Kommunikation, Wechselrichter und Kalibrierung lassen sich hier absichtlich nicht ändern.'));
   return [result, card, state.config.driver === 'rn' && gobelView(settings.list, locked), rawTable(settings.list)].flat(Infinity).filter(Boolean);
 }
 

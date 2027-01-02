@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -396,13 +397,28 @@ var rnSettings = []struct {
 
 func (RN) ReadSettings(ctx context.Context, bus Bus, address int) []Setting {
 	var out []Setting
+	tries := 4
 	for _, s := range rnSettings {
 		if ctx.Err() != nil {
 			break
 		}
 		set := Setting{Code: fmt.Sprintf("%02X/%02X", s.cid2, s.cid3), Name: s.name}
-		if data, err := rnQuery(ctx, bus, address, s.cid2, s.cid3); err != nil {
+		// Einzelne Antworten bleiben aus. Schweigt das BMS ganz, nicht jedes Mal
+		// so oft nachfragen.
+		var data []byte
+		var err error
+		var refused ReturnError
+		for try := 0; try < tries; try++ {
+			if data, err = rnQuery(ctx, bus, address, s.cid2, s.cid3); err == nil || errors.As(err, &refused) || ctx.Err() != nil {
+				break
+			}
+		}
+		tries = 4
+		if err != nil {
 			set.Error = err.Error()
+			if refused == 0 {
+				tries = 1
+			}
 		} else {
 			set.Raw = strings.ToUpper(hex.EncodeToString(data))
 			rnDescribeSetting(&set, s.cid2, s.cid3, data)

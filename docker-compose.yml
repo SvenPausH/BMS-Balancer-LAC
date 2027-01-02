@@ -9,6 +9,8 @@ services:
     user: "1000:1000"
     environment:
       TZ: Europe/Berlin
+      # Hauptschalter, um Einstellungen im BMS zu ändern. Ohne ihn liest das Programm nur.
+      # BMS_SCHREIBEN: "ja"
     ports:
       - "8080:8080"
     volumes:

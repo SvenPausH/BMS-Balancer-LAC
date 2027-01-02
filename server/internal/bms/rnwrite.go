@@ -65,35 +65,33 @@ type rnLimit struct {
 
 // rnLimits nennt je Block die aenderbaren Felder. Was hier fehlt, bleibt
 // gesperrt: Kurzschlussschutz, Akku-Aufbau, Stromsensor, Kommunikation,
-// Wechselrichter, Kalibrierung und alles mit unklarem Aufbau. Die Grenzen
-// passen zu LiFePO4-Zellen.
+// Wechselrichter, Kalibrierung und alles mit unklarem Aufbau. Auch die
+// Stromgrenzen: Dafuer nimmt die Gobel-Software C0/86 und C0/87 statt C0/06 und
+// C0/07. Die Grenzen passen zu LiFePO4-Zellen.
 var rnLimits = map[string][]rnLimit{
 	"C0/01": {{"Alarm", 3.3, 3.65, false}, {"Schutz 1", 3.4, 3.7, false}, {"Schutz 1 Verzögerung", 500, 5000, false},
 		{"Schutz 1 Rückkehr", 3.3, 3.6, false}, {"Schutz 2", 3.4, 3.8, false}, {"Schutz 2 Verzögerung", 500, 5000, false},
-		{"Schutz 2 Rückkehr", 3.3, 3.6, false}},
+		{"Schutz 2 Rückkehr", 3.3, 3.6, false}, {"Freigabestrom", -5, -1.2, false}},
 	"C0/02": {{"Alarm", 2.4, 3.2, false}, {"Schutz 1", 2.3, 3.1, false}, {"Schutz 1 Verzögerung", 500, 5000, false},
 		{"Schutz 1 Rückkehr", 2.5, 3.3, false}, {"Schutz 2", 2.2, 3.1, false}, {"Schutz 2 Verzögerung", 500, 5000, false},
-		{"Schutz 2 Rückkehr", 2.5, 3.3, false}},
-	"C0/04": {{"Alarm", 3.3, 3.65, true}, {"Schutz", 3.35, 3.65, true}, {"Verzögerung", 500, 5000, false}, {"Rückkehr", 3.3, 3.6, true}},
-	"C0/05": {{"Alarm", 2.4, 3.2, true}, {"Schutz", 2.3, 3.1, true}, {"Verzögerung", 500, 5000, false}, {"Rückkehr", 2.5, 3.3, true}},
-	"C0/06": {{"Alarm", 10, 150, false}, {"Schutz", 10, 155, false}, {"Verzögerung", 500, 5000, false}},
-	"C0/07": {{"Alarm", -155, -10, false}, {"Schutz 1.1", -160, -10, false}, {"Schutz 1.1 Verzögerung", 500, 5000, false}},
+		{"Schutz 2 Rückkehr", 2.5, 3.3, false}, {"Freigabestrom", 0.2, 2, false}},
+	"C0/04": {{"Alarm", 3.3, 3.65, true}, {"Schutz", 3.35, 3.65, true}, {"Verzögerung", 500, 5000, false}, {"Rückkehr", 3.3, 3.6, true}, {"Freigabestrom", -5, -1.2, false}},
+	"C0/05": {{"Alarm", 2.4, 3.2, true}, {"Schutz", 2.3, 3.1, true}, {"Verzögerung", 500, 5000, false}, {"Rückkehr", 2.5, 3.3, true}, {"Freigabestrom", 0.2, 2, false}},
 	"C0/09": {{"Übertemperatur Alarm", 30, 55, false}, {"Übertemperatur Schutz", 35, 60, false}, {"Übertemperatur Rückkehr", 30, 55, false},
 		{"Untertemperatur Alarm", 0, 20, false}, {"Untertemperatur Schutz", 0, 15, false}, {"Untertemperatur Rückkehr", 0, 20, false}},
 	"C0/0A": {{"Übertemperatur Alarm", 30, 60, false}, {"Übertemperatur Schutz", 35, 65, false}, {"Übertemperatur Rückkehr", 30, 60, false},
 		{"Untertemperatur Alarm", -20, 20, false}, {"Untertemperatur Schutz", -20, 15, false}, {"Untertemperatur Rückkehr", -20, 20, false}},
-	RNSOCAlarm: {{"Alarm", 0, 50, false}},
+	RNSOCAlarm: {{"Alarm", 0, 50, false}, {"Abschaltung", 0, 50, false}, {"Freigabe", 0, 60, false}},
 	"C2/04":    {{"Startspannung", 3.3, 3.65, false}, {"Startdifferenz", 5, 200, false}},
 }
 
 // rnOrder sind Paare, bei denen der erste Wert nicht ueber dem zweiten liegen darf.
 var rnOrder = map[string][][2]string{
-	"C0/01": {{"Alarm", "Schutz 1"}, {"Schutz 1", "Schutz 2"}, {"Schutz 1 Rückkehr", "Schutz 1"}, {"Schutz 2 Rückkehr", "Schutz 2"}},
-	"C0/02": {{"Schutz 1", "Alarm"}, {"Schutz 2", "Schutz 1"}, {"Schutz 1", "Schutz 1 Rückkehr"}, {"Schutz 2", "Schutz 2 Rückkehr"}},
-	"C0/04": {{"Alarm", "Schutz"}, {"Rückkehr", "Schutz"}},
-	"C0/05": {{"Schutz", "Alarm"}, {"Schutz", "Rückkehr"}},
-	"C0/06": {{"Alarm", "Schutz"}},
-	"C0/07": {{"Schutz 1.1", "Alarm"}, {"Schutz 1.2", "Schutz 1.1"}},
+	RNSOCAlarm: {{"Abschaltung", "Alarm"}, {"Alarm", "Freigabe"}},
+	"C0/01":    {{"Alarm", "Schutz 1"}, {"Schutz 1", "Schutz 2"}, {"Schutz 1 Rückkehr", "Schutz 1"}, {"Schutz 2 Rückkehr", "Schutz 2"}},
+	"C0/02":    {{"Schutz 1", "Alarm"}, {"Schutz 2", "Schutz 1"}, {"Schutz 1", "Schutz 1 Rückkehr"}, {"Schutz 2", "Schutz 2 Rückkehr"}},
+	"C0/04":    {{"Alarm", "Schutz"}, {"Rückkehr", "Schutz"}},
+	"C0/05":    {{"Schutz", "Alarm"}, {"Schutz", "Rückkehr"}},
 	"C0/09": {{"Übertemperatur Alarm", "Übertemperatur Schutz"}, {"Übertemperatur Rückkehr", "Übertemperatur Schutz"},
 		{"Untertemperatur Schutz", "Untertemperatur Alarm"}, {"Untertemperatur Schutz", "Untertemperatur Rückkehr"}},
 	"C0/0A": {{"Übertemperatur Alarm", "Übertemperatur Schutz"}, {"Übertemperatur Rückkehr", "Übertemperatur Schutz"},
@@ -103,7 +101,7 @@ var rnOrder = map[string][][2]string{
 // rnStrict sind Paare aus rnOrder, die auch nicht gleich sein duerfen: Schutz
 // und Rueckkehr auf demselben Wert liessen den Akku staendig schalten.
 func rnStrict(pair [2]string) bool {
-	return strings.Contains(pair[0]+pair[1], "Rückkehr")
+	return strings.Contains(pair[0]+pair[1], "Rückkehr") || pair[1] == "Freigabe"
 }
 
 func rnCode(code string) (cid2, cid3 byte, err error) {
