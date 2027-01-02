@@ -22,6 +22,8 @@ func (a *App) Handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(files))
+	languages := languageList(files)
+	mux.HandleFunc("GET /lang/{$}", func(w http.ResponseWriter, r *http.Request) { reply(w, languages, nil) })
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		s := a.Snapshot()
 		who := a.accessState(r)

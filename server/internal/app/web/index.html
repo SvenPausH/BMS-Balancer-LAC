@@ -11,19 +11,21 @@
 <header>
   <h1>BMS-Balancer</h1>
   <nav>
-    <a href="#akkus">Akkus</a>
-    <a href="#einstellungen">BMS-Einstellungen</a>
-    <a href="#verlauf">BMS-Verlauf</a>
-    <a href="#neey">Neey-Einstellungen</a>
-    <a href="#einrichten">Einrichten</a>
-    <a href="#protokoll">Protokoll</a>
+    <a href="#akkus" data-text="Akkus">Akkus</a>
+    <a href="#einstellungen" data-text="BMS-Einstellungen">BMS-Einstellungen</a>
+    <a href="#verlauf" data-text="BMS-Verlauf">BMS-Verlauf</a>
+    <a href="#neey" data-text="Neey-Einstellungen">Neey-Einstellungen</a>
+    <a href="#einrichten" data-text="Einrichten">Einrichten</a>
+    <a href="#protokoll" data-text="Protokoll">Protokoll</a>
   </nav>
   <div id="status"><span id="program"></span> <span id="gateway"></span></div>
-  <button id="logout" hidden>Abmelden</button>
+  <select id="language" aria-label="Sprache / Language"></select>
+  <button id="logout" data-text="Abmelden" hidden>Abmelden</button>
 </header>
 <p id="notice" class="notice" role="status" hidden></p>
 <main id="main"></main>
 <footer id="footer"></footer>
+<script src="i18n.js"></script>
 <script src="gobel.js"></script>
 <script src="app.js"></script>
 </body>
